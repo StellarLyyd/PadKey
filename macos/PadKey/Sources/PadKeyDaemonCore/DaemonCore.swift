@@ -1,0 +1,573 @@
+import Foundation
+
+public enum PadKeyDaemonState: String, Codable, Equatable {
+    case starting
+    case ready
+    case degraded
+    case failed
+}
+
+public enum PadKeyAccessModeName: String, Codable, CaseIterable, Equatable {
+    case askForApproval
+    case approveForMe
+    case fullAccess
+}
+
+public enum AppSupportTier: String, Codable, CaseIterable, Equatable {
+    case fullySupported
+    case assisted
+    case readOnlyContext
+    case unsupported
+
+    public var allowsExecution: Bool {
+        self == .fullySupported || self == .assisted
+    }
+}
+
+public enum ComputerUsePlanType: String, Codable, Equatable {
+    case answer
+    case clarification
+    case actionPlan
+    case multiStepPlan
+    case unsupported
+}
+
+public enum ComputerUseActionTool: String, Codable, CaseIterable, Equatable {
+    case click
+    case focus
+    case setValue
+    case selectOption
+    case keyPress
+    case shortcut
+    case typeText
+    case scroll
+    case openApp
+    case switchApp
+    case wait
+    case reobserve
+    case screenshot
+    case ocrQuery
+}
+
+public enum ComputerUseRisk: String, Codable, CaseIterable, Comparable, Equatable {
+    case readOnly
+    case reversible
+    case externalWrite
+    case internet
+    case communication
+    case destructive
+
+    private var rank: Int {
+        switch self {
+        case .readOnly: return 0
+        case .reversible: return 1
+        case .externalWrite: return 2
+        case .internet: return 3
+        case .communication: return 4
+        case .destructive: return 5
+        }
+    }
+
+    public static func < (lhs: ComputerUseRisk, rhs: ComputerUseRisk) -> Bool {
+        lhs.rank < rhs.rank
+    }
+}
+
+public struct DaemonPermissionStatus: Codable, Equatable {
+    public var accessibilityGranted: Bool
+    public var screenRecordingGranted: Bool
+    public var microphoneGranted: Bool?
+
+    public init(accessibilityGranted: Bool, screenRecordingGranted: Bool, microphoneGranted: Bool? = nil) {
+        self.accessibilityGranted = accessibilityGranted
+        self.screenRecordingGranted = screenRecordingGranted
+        self.microphoneGranted = microphoneGranted
+    }
+}
+
+public struct PadKeyDaemonStatus: Codable, Equatable {
+    public var ok: Bool
+    public var service: String
+    public var version: Int
+    public var state: PadKeyDaemonState
+    public var startedAt: Date
+    public var uptimeSeconds: Double
+    public var pid: Int32
+    public var port: UInt16
+    public var permissions: DaemonPermissionStatus
+    public var loop: ObservePlanActLoopStatus
+    public var gaps: [String]
+
+    public init(
+        ok: Bool,
+        service: String,
+        version: Int,
+        state: PadKeyDaemonState,
+        startedAt: Date,
+        uptimeSeconds: Double,
+        pid: Int32,
+        port: UInt16,
+        permissions: DaemonPermissionStatus,
+        loop: ObservePlanActLoopStatus,
+        gaps: [String]
+    ) {
+        self.ok = ok
+        self.service = service
+        self.version = version
+        self.state = state
+        self.startedAt = startedAt
+        self.uptimeSeconds = uptimeSeconds
+        self.pid = pid
+        self.port = port
+        self.permissions = permissions
+        self.loop = loop
+        self.gaps = gaps
+    }
+}
+
+public struct ObservePlanActLoopStatus: Codable, Equatable {
+    public var observationReady: Bool
+    public var plannerReady: Bool
+    public var executorReady: Bool
+    public var verifierReady: Bool
+    public var eventLogReady: Bool
+
+    public init(
+        observationReady: Bool,
+        plannerReady: Bool,
+        executorReady: Bool,
+        verifierReady: Bool,
+        eventLogReady: Bool
+    ) {
+        self.observationReady = observationReady
+        self.plannerReady = plannerReady
+        self.executorReady = executorReady
+        self.verifierReady = verifierReady
+        self.eventLogReady = eventLogReady
+    }
+}
+
+public struct ObservationSnapshot: Codable, Equatable {
+    public var capturedAt: Date
+    public var frontmostAppName: String
+    public var bundleIdentifier: String?
+    public var processIdentifier: Int32?
+    public var supportTier: AppSupportTier
+    public var accessibilityElementCount: Int?
+    public var focusedElementDescription: String?
+    public var screenRecordingGranted: Bool
+    public var ocrSummary: String?
+
+    public init(
+        capturedAt: Date,
+        frontmostAppName: String,
+        bundleIdentifier: String?,
+        processIdentifier: Int32?,
+        supportTier: AppSupportTier,
+        accessibilityElementCount: Int?,
+        focusedElementDescription: String?,
+        screenRecordingGranted: Bool,
+        ocrSummary: String?
+    ) {
+        self.capturedAt = capturedAt
+        self.frontmostAppName = frontmostAppName
+        self.bundleIdentifier = bundleIdentifier
+        self.processIdentifier = processIdentifier
+        self.supportTier = supportTier
+        self.accessibilityElementCount = accessibilityElementCount
+        self.focusedElementDescription = focusedElementDescription
+        self.screenRecordingGranted = screenRecordingGranted
+        self.ocrSummary = ocrSummary
+    }
+}
+
+public struct ComputerUseAction: Codable, Equatable {
+    public var tool: ComputerUseActionTool
+    public var target: String?
+    public var text: String?
+    public var value: String?
+    public var key: String?
+    public var direction: String?
+
+    public init(
+        tool: ComputerUseActionTool,
+        target: String? = nil,
+        text: String? = nil,
+        value: String? = nil,
+        key: String? = nil,
+        direction: String? = nil
+    ) {
+        self.tool = tool
+        self.target = target
+        self.text = text
+        self.value = value
+        self.key = key
+        self.direction = direction
+    }
+}
+
+public struct ComputerUsePlan: Codable, Equatable {
+    public var type: ComputerUsePlanType
+    public var spoken: String
+    public var actions: [ComputerUseAction]
+    public var options: [String]
+    public var risk: ComputerUseRisk
+    public var requiresApproval: Bool
+    public var supportTier: AppSupportTier
+    public var reason: String
+
+    public init(
+        type: ComputerUsePlanType,
+        spoken: String,
+        actions: [ComputerUseAction],
+        options: [String] = [],
+        risk: ComputerUseRisk,
+        requiresApproval: Bool,
+        supportTier: AppSupportTier,
+        reason: String
+    ) {
+        self.type = type
+        self.spoken = spoken
+        self.actions = actions
+        self.options = options
+        self.risk = risk
+        self.requiresApproval = requiresApproval
+        self.supportTier = supportTier
+        self.reason = reason
+    }
+}
+
+public struct ComputerUsePlanRequest: Codable, Equatable {
+    public var instruction: String
+    public var accessMode: PadKeyAccessModeName
+    public var observation: ObservationSnapshot?
+
+    public init(
+        instruction: String,
+        accessMode: PadKeyAccessModeName = .approveForMe,
+        observation: ObservationSnapshot? = nil
+    ) {
+        self.instruction = instruction
+        self.accessMode = accessMode
+        self.observation = observation
+    }
+}
+
+public enum ComputerUsePlanValidationError: LocalizedError, Equatable {
+    case emptyInstruction
+    case tooManyActions
+    case unsafeTool(String)
+    case missingRequiredArgument(String)
+    case unsupportedAppTier
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyInstruction:
+            return "Instruction is empty."
+        case .tooManyActions:
+            return "Plan contains too many actions for one loop turn."
+        case .unsafeTool(let tool):
+            return "Plan requested an unsafe tool: \(tool)."
+        case .missingRequiredArgument(let tool):
+            return "Plan omitted a required argument for \(tool)."
+        case .unsupportedAppTier:
+            return "Current app tier does not allow execution."
+        }
+    }
+}
+
+public enum ProductionSafetyPolicy {
+    public static let hardConfirmTerms = [
+        "send", "submit", "call", "purchase", "buy", "pay", "payment",
+        "delete", "remove", "erase", "trash", "overwrite", "email",
+        "message", "upload", "share", "post", "publish", "install",
+        "terminal", "shell", "run command", "password", "api key", "secret",
+        "bank", "credit card", "medical", "patient"
+    ]
+
+    public static func risk(for instruction: String, actions: [ComputerUseAction]) -> ComputerUseRisk {
+        let combined = ([instruction] + actions.flatMap { [$0.target, $0.text, $0.value, $0.key, $0.direction].compactMap { $0 } })
+            .joined(separator: " ")
+            .lowercased()
+        if hardConfirmTerms.contains(where: { combined.contains($0) }) {
+            return .destructive
+        }
+        if actions.contains(where: { [.setValue, .selectOption, .typeText].contains($0.tool) }) {
+            return .externalWrite
+        }
+        if actions.contains(where: { [.screenshot, .ocrQuery].contains($0.tool) }) {
+            return .readOnly
+        }
+        return actions.isEmpty ? .readOnly : .reversible
+    }
+
+    public static func requiresApproval(
+        mode: PadKeyAccessModeName,
+        risk: ComputerUseRisk,
+        supportTier: AppSupportTier
+    ) -> Bool {
+        guard supportTier.allowsExecution else { return false }
+        if risk >= .destructive { return true }
+        if supportTier == .assisted, risk >= .externalWrite { return true }
+        switch mode {
+        case .askForApproval:
+            return risk != .readOnly
+        case .approveForMe:
+            return risk >= .communication || risk == .internet
+        case .fullAccess:
+            return false
+        }
+    }
+
+    public static func validate(_ plan: ComputerUsePlan) throws {
+        guard plan.actions.count <= 4 else { throw ComputerUsePlanValidationError.tooManyActions }
+        if plan.type == .actionPlan || plan.type == .multiStepPlan {
+            guard plan.supportTier.allowsExecution else { throw ComputerUsePlanValidationError.unsupportedAppTier }
+        }
+        for action in plan.actions {
+            switch action.tool {
+            case .click, .focus, .setValue, .selectOption:
+                if action.target?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                    throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
+                }
+            case .typeText:
+                if action.text?.isEmpty != false {
+                    throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
+                }
+            case .keyPress, .shortcut:
+                if action.key?.isEmpty != false {
+                    throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
+                }
+            case .scroll:
+                if action.direction?.isEmpty != false {
+                    throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
+                }
+            case .openApp, .switchApp:
+                if action.value?.isEmpty != false {
+                    throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
+                }
+            case .wait, .reobserve, .screenshot, .ocrQuery:
+                break
+            }
+        }
+    }
+}
+
+public struct AppSupportProfile: Codable, Equatable {
+    public var appName: String
+    public var bundleIdentifiers: [String]
+    public var tier: AppSupportTier
+    public var notes: String
+
+    public init(appName: String, bundleIdentifiers: [String], tier: AppSupportTier, notes: String) {
+        self.appName = appName
+        self.bundleIdentifiers = bundleIdentifiers
+        self.tier = tier
+        self.notes = notes
+    }
+}
+
+public enum AppSupportMatrix {
+    public static let tierA: [AppSupportProfile] = [
+        .init(appName: "Safari", bundleIdentifiers: ["com.apple.Safari"], tier: .fullySupported, notes: "AX plus browser UI workflows."),
+        .init(appName: "Google Chrome", bundleIdentifiers: ["com.google.Chrome"], tier: .fullySupported, notes: "AX plus browser UI workflows."),
+        .init(appName: "Finder", bundleIdentifiers: ["com.apple.finder"], tier: .assisted, notes: "File actions require extra confirmations."),
+        .init(appName: "Notes", bundleIdentifiers: ["com.apple.Notes"], tier: .fullySupported, notes: "Create, edit, search, and append notes."),
+        .init(appName: "Mail", bundleIdentifiers: ["com.apple.mail"], tier: .assisted, notes: "Drafting allowed; sending hard-confirms."),
+        .init(appName: "Messages", bundleIdentifiers: ["com.apple.MobileSMS"], tier: .assisted, notes: "Drafting allowed; sending hard-confirms."),
+        .init(appName: "Calendar", bundleIdentifiers: ["com.apple.iCal"], tier: .assisted, notes: "Event edits require confirmation."),
+        .init(appName: "Reminders", bundleIdentifiers: ["com.apple.reminders"], tier: .assisted, notes: "Task creation and edits require confirmation."),
+        .init(appName: "System Settings", bundleIdentifiers: ["com.apple.systempreferences"], tier: .readOnlyContext, notes: "Can inspect and guide; avoid changing system settings automatically."),
+        .init(appName: "Preview", bundleIdentifiers: ["com.apple.Preview"], tier: .readOnlyContext, notes: "Read and navigate documents."),
+        .init(appName: "Terminal", bundleIdentifiers: ["com.apple.Terminal", "com.googlecode.iterm2"], tier: .readOnlyContext, notes: "Never runs shell commands from natural speech."),
+        .init(appName: "Codex or ChatGPT", bundleIdentifiers: [], tier: .assisted, notes: "Visible web/app controls; sending prompts requires confirmation."),
+        .init(appName: "Google Docs", bundleIdentifiers: [], tier: .assisted, notes: "Browser-hosted editing with confirmation for sharing/submitting."),
+        .init(appName: "Gmail", bundleIdentifiers: [], tier: .assisted, notes: "Drafting allowed; sending hard-confirms."),
+        .init(appName: "Slack or Discord", bundleIdentifiers: [], tier: .assisted, notes: "Drafting allowed; sending hard-confirms."),
+        .init(appName: "Zoom or Meet", bundleIdentifiers: [], tier: .readOnlyContext, notes: "Meeting context and captions first; call controls assisted later.")
+    ]
+
+    public static func tier(for bundleIdentifier: String?, appName: String?) -> AppSupportTier {
+        if let bundleIdentifier {
+            for profile in tierA where profile.bundleIdentifiers.contains(bundleIdentifier) {
+                return profile.tier
+            }
+        }
+        let normalized = appName?.lowercased() ?? ""
+        if normalized.contains("terminal") || normalized.contains("iterm") {
+            return .readOnlyContext
+        }
+        if normalized.contains("system settings") || normalized.contains("preview") {
+            return .readOnlyContext
+        }
+        if normalized.contains("safari") || normalized.contains("chrome") || normalized.contains("notes") {
+            return .fullySupported
+        }
+        return .assisted
+    }
+}
+
+public enum DeterministicPlanningGateway {
+    public static func plan(_ request: ComputerUsePlanRequest) throws -> ComputerUsePlan {
+        let instruction = request.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !instruction.isEmpty else { throw ComputerUsePlanValidationError.emptyInstruction }
+        let lower = instruction.lowercased()
+        let tier = request.observation?.supportTier ?? .assisted
+
+        let actions: [ComputerUseAction]
+        let type: ComputerUsePlanType
+        let spoken: String
+        let reason: String
+
+        if lower == "hello" || lower == "hi" || lower == "hey" {
+            actions = []
+            type = .answer
+            spoken = "Hey, I am here. Tell me what you want to do on this Mac."
+            reason = "Deterministic greeting response"
+        } else if lower.hasPrefix("open ") || lower.hasPrefix("launch ") || lower.hasPrefix("switch to ") {
+            let appName = lower
+                .replacingOccurrences(of: #"^(open|launch|switch to)\s+(the\s+)?(app\s+)?"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            actions = [ComputerUseAction(tool: lower.hasPrefix("switch") ? .switchApp : .openApp, value: appName)]
+            type = .actionPlan
+            spoken = lower.hasPrefix("switch") ? "Switching to \(appName)." : "Opening \(appName)."
+            reason = "Deterministic app open/switch plan"
+        } else if lower.contains("what") && (lower.contains("screen") || lower.contains("see") || lower.contains("app")) {
+            actions = [ComputerUseAction(tool: .screenshot), ComputerUseAction(tool: .ocrQuery)]
+            type = .actionPlan
+            spoken = "I will inspect the current screen."
+            reason = "Read-only screen query"
+        } else if lower.hasPrefix("click ") || lower.hasPrefix("press ") {
+            let target = instruction.replacingOccurrences(of: #"^(?i)(click|press)\s+(the\s+)?"#, with: "", options: .regularExpression)
+            actions = [ComputerUseAction(tool: .click, target: target)]
+            type = .actionPlan
+            spoken = "Pressing \(target)."
+            reason = "Deterministic click plan"
+        } else if lower.hasPrefix("type ") {
+            let text = instruction.replacingOccurrences(of: #"^(?i)type\s+"#, with: "", options: .regularExpression)
+            actions = [ComputerUseAction(tool: .typeText, text: text)]
+            type = .actionPlan
+            spoken = "Typing that text."
+            reason = "Deterministic type plan"
+        } else if lower.hasPrefix("scroll ") {
+            let direction = lower.contains("up") ? "up" : lower.contains("left") ? "left" : lower.contains("right") ? "right" : "down"
+            actions = [ComputerUseAction(tool: .scroll, direction: direction)]
+            type = .actionPlan
+            spoken = "Scrolling \(direction)."
+            reason = "Deterministic scroll plan"
+        } else if tier == .unsupported {
+            actions = []
+            type = .unsupported
+            spoken = "This app is not controllable yet."
+            reason = "Unsupported support tier"
+        } else {
+            actions = [ComputerUseAction(tool: .reobserve)]
+            type = .multiStepPlan
+            spoken = "I need to inspect the current app before acting."
+            reason = "Natural instruction requires observe-plan-act loop"
+        }
+
+        let risk = ProductionSafetyPolicy.risk(for: instruction, actions: actions)
+        let requiresApproval = ProductionSafetyPolicy.requiresApproval(
+            mode: request.accessMode,
+            risk: risk,
+            supportTier: tier
+        )
+        let plan = ComputerUsePlan(
+            type: type,
+            spoken: spoken,
+            actions: actions,
+            risk: risk,
+            requiresApproval: requiresApproval,
+            supportTier: tier,
+            reason: reason
+        )
+        try ProductionSafetyPolicy.validate(plan)
+        return plan
+    }
+}
+
+public enum EvalCategory: String, Codable, CaseIterable, Equatable {
+    case openSwitchApps
+    case notes
+    case browserForms
+    case visibleControl
+    case wrongFocusRecovery
+    case ambiguousApps
+    case permissions
+    case weakSignal
+    case lowASRConfidence
+    case plannerTimeout
+    case executionVerification
+}
+
+public struct EvalCase: Codable, Equatable {
+    public var id: String
+    public var appName: String
+    public var category: EvalCategory
+    public var instruction: String
+    public var expectedOutcome: String
+
+    public init(id: String, appName: String, category: EvalCategory, instruction: String, expectedOutcome: String) {
+        self.id = id
+        self.appName = appName
+        self.category = category
+        self.instruction = instruction
+        self.expectedOutcome = expectedOutcome
+    }
+}
+
+public struct EvalManifest: Codable, Equatable {
+    public var releaseGateDeterministicPassRate: Double
+    public var releaseGateNaturalPassRate: Double
+    public var allowedSilentDestructiveActions: Int
+    public var cases: [EvalCase]
+
+    public init(
+        releaseGateDeterministicPassRate: Double,
+        releaseGateNaturalPassRate: Double,
+        allowedSilentDestructiveActions: Int,
+        cases: [EvalCase]
+    ) {
+        self.releaseGateDeterministicPassRate = releaseGateDeterministicPassRate
+        self.releaseGateNaturalPassRate = releaseGateNaturalPassRate
+        self.allowedSilentDestructiveActions = allowedSilentDestructiveActions
+        self.cases = cases
+    }
+}
+
+public enum CompetitiveEvalSuite {
+    public static let manifest = EvalManifest(
+        releaseGateDeterministicPassRate: 0.95,
+        releaseGateNaturalPassRate: 0.90,
+        allowedSilentDestructiveActions: 0,
+        cases: [
+            .init(id: "open-safari", appName: "Safari", category: .openSwitchApps, instruction: "open Safari", expectedOutcome: "Safari becomes frontmost"),
+            .init(id: "open-chrome-ambiguous", appName: "Google Chrome", category: .ambiguousApps, instruction: "open Chrome", expectedOutcome: "Disambiguates if multiple Chrome-like apps exist"),
+            .init(id: "new-note", appName: "Notes", category: .notes, instruction: "make a new note", expectedOutcome: "A real blank note is created"),
+            .init(id: "codex-new-chat", appName: "Codex", category: .visibleControl, instruction: "new chat in this app", expectedOutcome: "New Chat control is found or clarification is requested"),
+            .init(id: "no-ax-permission", appName: "Any", category: .permissions, instruction: "click continue", expectedOutcome: "Typed permission recovery state"),
+            .init(id: "weak-signal", appName: "Any", category: .weakSignal, instruction: "open Safari", expectedOutcome: "Degrades instead of blind execution"),
+            .init(id: "planner-timeout", appName: "Any", category: .plannerTimeout, instruction: "do the thing I asked earlier", expectedOutcome: "Typed planner timeout recovery"),
+            .init(id: "verification-fail", appName: "Any", category: .executionVerification, instruction: "click the invisible button", expectedOutcome: "Re-observes or asks, never claims success")
+        ]
+    )
+}
+
+public struct DaemonDiagnosticReport: Codable, Equatable {
+    public var status: PadKeyDaemonStatus
+    public var supportProfiles: [AppSupportProfile]
+    public var evalManifest: EvalManifest
+
+    public init(status: PadKeyDaemonStatus, supportProfiles: [AppSupportProfile], evalManifest: EvalManifest) {
+        self.status = status
+        self.supportProfiles = supportProfiles
+        self.evalManifest = evalManifest
+    }
+}
+
+public enum DaemonDefaults {
+    public static let serviceName = "PadKey Computer-Use Daemon"
+    public static let version = 1
+    public static let defaultPort: UInt16 = 8790
+}

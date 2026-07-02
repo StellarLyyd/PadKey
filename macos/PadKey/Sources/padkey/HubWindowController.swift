@@ -1704,6 +1704,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         rows.addArrangedSubview(settingsDetailRow("Ollama", ollamaRuntimeSummary(runtime.ollama)))
         rows.addArrangedSubview(settingsDetailRow("Vision", runtime.visualPerception.detail))
         rows.addArrangedSubview(settingsDetailRow("Bridge", runtime.bridge.detail))
+        rows.addArrangedSubview(settingsDetailRow("Daemon", "\(runtime.daemon.detail) \(runtime.daemon.loopSummary)"))
         rows.addArrangedSubview(settingsDetailRow("Gaps", runtime.gaps.isEmpty ? "No runtime blockers detected." : runtime.gaps.joined(separator: " ")))
 
         let permissionButton = primaryButton("Enable Screen Recording", action: #selector(requestAgentScreenRecording), inverted: true)

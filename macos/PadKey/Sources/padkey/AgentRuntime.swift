@@ -38,6 +38,13 @@ struct AgentBridgeStatus: Codable, Equatable {
     let detail: String
 }
 
+struct DaemonRuntimeReadiness: Codable, Equatable {
+    let port: UInt16
+    let listening: Bool
+    let detail: String
+    let loopSummary: String
+}
+
 struct AgentRuntimeStatus: Codable, Equatable {
     let generatedAt: Date
     let machine: String
@@ -50,6 +57,7 @@ struct AgentRuntimeStatus: Codable, Equatable {
     let ollama: OllamaRuntimeStatus
     let visualPerception: VisualPerceptionReadiness
     let bridge: AgentBridgeStatus
+    let daemon: DaemonRuntimeReadiness
     let recommendedBrain: String
     let gaps: [String]
 }
@@ -94,8 +102,9 @@ enum AgentRuntimeInspector {
                 ollama: value.ollama,
                 visualPerception: visualReadiness(),
                 bridge: bridgeStatus(port: bridgePort, listening: bridgeListening),
+                daemon: daemonStatus(),
                 recommendedBrain: value.recommendedBrain,
-                gaps: gaps(mlx: value.mlx, ollama: value.ollama, visual: visualReadiness(), bridgeListening: bridgeListening)
+                gaps: gaps(mlx: value.mlx, ollama: value.ollama, visual: visualReadiness(), bridgeListening: bridgeListening, daemon: daemonStatus())
             )
             return value
         }
@@ -105,6 +114,7 @@ enum AgentRuntimeInspector {
         let ollama = ollamaStatus()
         let visual = visualReadiness()
         let bridge = bridgeStatus(port: bridgePort, listening: bridgeListening)
+        let daemon = daemonStatus()
         let status = AgentRuntimeStatus(
             generatedAt: Date(),
             machine: shell("/usr/sbin/sysctl", ["-n", "hw.model"]).output.trimmedNonEmpty ?? "Unknown Mac",
@@ -117,8 +127,9 @@ enum AgentRuntimeInspector {
             ollama: ollama,
             visualPerception: visual,
             bridge: bridge,
+            daemon: daemon,
             recommendedBrain: recommendedBrain(mlx: mlx, ollama: ollama),
-            gaps: gaps(mlx: mlx, ollama: ollama, visual: visual, bridgeListening: bridgeListening)
+            gaps: gaps(mlx: mlx, ollama: ollama, visual: visual, bridgeListening: bridgeListening, daemon: daemon)
         )
         cachedStatus = (Date(), status)
         return status
@@ -206,6 +217,28 @@ enum AgentRuntimeInspector {
         )
     }
 
+    private static func daemonStatus(port: UInt16 = 8790) -> DaemonRuntimeReadiness {
+        let result = shell("/usr/bin/curl", ["-fsS", "--max-time", "0.5", "http://127.0.0.1:\(port)/status"], timeout: 0.8)
+        guard result.exitCode == 0 else {
+            return DaemonRuntimeReadiness(
+                port: port,
+                listening: false,
+                detail: "padkeyd is packaged but not running on 127.0.0.1:\(port).",
+                loopSummary: "Install or start the LaunchAgent before daemon-owned control is active."
+            )
+        }
+        let text = result.output
+        let executorReady = text.contains(#""executorReady" : true"#) || text.contains(#""executorReady":true"#)
+        let verifierReady = text.contains(#""verifierReady" : true"#) || text.contains(#""verifierReady":true"#)
+        let observationReady = text.contains(#""observationReady" : true"#) || text.contains(#""observationReady":true"#)
+        return DaemonRuntimeReadiness(
+            port: port,
+            listening: true,
+            detail: "padkeyd is reachable on 127.0.0.1:\(port).",
+            loopSummary: "Observe \(observationReady ? "ready" : "pending"), execute \(executorReady ? "ready" : "pending"), verify \(verifierReady ? "ready" : "pending")."
+        )
+    }
+
     private static func recommendedBrain(mlx: RuntimeCapability, ollama: OllamaRuntimeStatus) -> String {
         if mlx.available {
             return "Direct MLX runtime is available for a PadKey-owned local model path."
@@ -223,7 +256,8 @@ enum AgentRuntimeInspector {
         mlx: RuntimeCapability,
         ollama: OllamaRuntimeStatus,
         visual: VisualPerceptionReadiness,
-        bridgeListening: Bool
+        bridgeListening: Bool,
+        daemon: DaemonRuntimeReadiness
     ) -> [String] {
         var gaps: [String] = []
         if !mlx.available {
@@ -237,6 +271,9 @@ enum AgentRuntimeInspector {
         }
         if !bridgeListening {
             gaps.append("Local command bridge is not listening.")
+        }
+        if !daemon.listening {
+            gaps.append("padkeyd daemon is not running.")
         }
         return gaps
     }

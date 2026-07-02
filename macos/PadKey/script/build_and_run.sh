@@ -3,6 +3,8 @@ set -euo pipefail
 
 MODE="${1:-run}"
 PRODUCT_NAME="padkey"
+DAEMON_NAME="padkeyd"
+CTL_NAME="padkeyctl"
 APP_NAME="PadKey"
 BUNDLE_ID="com.stellarlyyd.padkey"
 MIN_SYSTEM_VERSION="13.0"
@@ -17,6 +19,7 @@ DIST_APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 APP_CONTENTS="$APP_BUNDLE/Contents"
 APP_MACOS="$APP_CONTENTS/MacOS"
 APP_RESOURCES="$APP_CONTENTS/Resources"
+APP_TOOLS="$APP_RESOURCES/Tools"
 APP_BINARY="$APP_MACOS/$PRODUCT_NAME"
 INFO_PLIST="$APP_CONTENTS/Info.plist"
 WHISPER_SUPPORT="$ROOT_DIR/Support/Whisper"
@@ -52,13 +55,21 @@ fi
 npm --prefix "$STUDIO_ROOT" run build -- --base=/studio/
 
 swift build --product "$PRODUCT_NAME"
-BUILD_BINARY="$(swift build --show-bin-path)/$PRODUCT_NAME"
+swift build --product "$DAEMON_NAME"
+swift build --product "$CTL_NAME"
+BUILD_BIN_DIR="$(swift build --show-bin-path)"
+BUILD_BINARY="$BUILD_BIN_DIR/$PRODUCT_NAME"
+BUILD_DAEMON="$BUILD_BIN_DIR/$DAEMON_NAME"
+BUILD_CTL="$BUILD_BIN_DIR/$CTL_NAME"
 
 rm -rf "$APP_BUNDLE" "$PUBLISHED_APP_BUNDLE" "$DIST_APP_BUNDLE"
 mkdir -p "$BUILD_DIST_DIR" "$DIST_DIR" "$INSTALL_DIR"
-mkdir -p "$APP_MACOS" "$APP_RESOURCES"
+mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$APP_TOOLS"
 cp "$BUILD_BINARY" "$APP_BINARY"
 chmod +x "$APP_BINARY"
+cp "$BUILD_DAEMON" "$APP_TOOLS/$DAEMON_NAME"
+cp "$BUILD_CTL" "$APP_TOOLS/$CTL_NAME"
+chmod +x "$APP_TOOLS/$DAEMON_NAME" "$APP_TOOLS/$CTL_NAME"
 
 if [ -x "$WHISPER_SUPPORT/bin/whisper-cli" ]; then
   mkdir -p "$APP_RESOURCES/Whisper/bin"
