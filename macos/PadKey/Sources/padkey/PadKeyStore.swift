@@ -122,6 +122,54 @@ final class PadKeyStore {
         return note
     }
 
+    @discardableResult
+    func addMeeting(
+        title: String,
+        transcript: String,
+        rawTranscript: String,
+        duration: TimeInterval,
+        inputSource: PadKeyInputSource? = nil,
+        audioURL: URL? = nil
+    ) -> MeetingRecord {
+        let cleanedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let record = MeetingRecord(
+            id: UUID(),
+            createdAt: Date(),
+            updatedAt: Date(),
+            title: cleanedTitle.isEmpty ? "Meeting notes" : cleanedTitle,
+            transcript: transcript.trimmingCharacters(in: .whitespacesAndNewlines),
+            rawTranscript: rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines),
+            duration: duration,
+            summary: nil,
+            summaryProvider: nil,
+            summaryFallbackReason: nil,
+            inputSource: inputSource ?? selectedInputSource,
+            audioPath: audioURL?.path
+        )
+        var records = meetings
+        records.insert(record, at: 0)
+        snapshot.meetings = Array(records.prefix(80))
+        save()
+        return record
+    }
+
+    func updateMeetingSummary(id: UUID, result: MeetingSummaryResult) {
+        var records = meetings
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        records[index].title = result.summary.title
+        records[index].summary = result.summary
+        records[index].summaryProvider = result.provider
+        records[index].summaryFallbackReason = result.fallbackReason
+        records[index].updatedAt = Date()
+        snapshot.meetings = records.sorted { $0.updatedAt > $1.updatedAt }
+        save()
+    }
+
+    func deleteMeeting(id: UUID) {
+        snapshot.meetings = meetings.filter { $0.id != id }
+        save()
+    }
+
     func updateNote(id: UUID, title: String? = nil, body: String? = nil) {
         guard let index = snapshot.notes.firstIndex(where: { $0.id == id }) else { return }
         if let title {
@@ -366,6 +414,10 @@ final class PadKeyStore {
         snapshot.selectedInputSource ?? .defaultHardware
     }
 
+    var meetings: [MeetingRecord] {
+        snapshot.meetings ?? []
+    }
+
     var voiceSyncSamples: [VoiceSyncSample] {
         snapshot.voiceSyncSamples ?? []
     }
@@ -449,6 +501,7 @@ struct PadKeySnapshot: Codable {
     var dictionary: [DictionaryEntry]
     var snippets: [SnippetEntry]
     var transforms: [TransformEntry]
+    var meetings: [MeetingRecord]?
     var voiceSyncSamples: [VoiceSyncSample]?
     var pipelineSettings: PipelineSettings?
     var geminiAPIKey: String
@@ -479,6 +532,7 @@ struct PadKeySnapshot: Codable {
                 TransformEntry(id: UUID(), name: "Prompt Engineer", shortcut: "Opt 2", prompt: "Turn this into a clear, structured prompt with context, task, constraints, and output format.", enabled: true),
                 TransformEntry(id: UUID(), name: "Make a List", shortcut: "Opt 3", prompt: "Turn this into a short, scannable list.", enabled: true)
             ],
+            meetings: [],
             voiceSyncSamples: [],
             pipelineSettings: .defaults,
             geminiAPIKey: "",
@@ -495,6 +549,7 @@ struct PadKeySnapshot: Codable {
         if copy.dictionary.isEmpty { copy.dictionary = defaults.dictionary }
         if copy.snippets.isEmpty { copy.snippets = defaults.snippets }
         if copy.transforms.isEmpty { copy.transforms = defaults.transforms }
+        if copy.meetings == nil { copy.meetings = [] }
         if copy.voiceSyncSamples == nil { copy.voiceSyncSamples = [] }
         if copy.pipelineSettings == nil { copy.pipelineSettings = .defaults }
         if copy.selectedInputSource == nil { copy.selectedInputSource = .defaultHardware }
@@ -548,6 +603,21 @@ struct ScratchNote: Codable, Identifiable {
     let createdAt: Date
     var updatedAt: Date
     var pinned: Bool
+}
+
+struct MeetingRecord: Codable, Identifiable {
+    let id: UUID
+    let createdAt: Date
+    var updatedAt: Date
+    var title: String
+    var transcript: String
+    var rawTranscript: String
+    var duration: TimeInterval
+    var summary: MeetingSummary?
+    var summaryProvider: String?
+    var summaryFallbackReason: String?
+    var inputSource: PadKeyInputSource?
+    var audioPath: String?
 }
 
 struct DictionaryEntry: Codable, Identifiable {

@@ -84,4 +84,30 @@ final class PipelineDiagnosticsTests: XCTestCase {
         XCTAssertEqual(batches.first, "This is a quiet caption that should be readable by an audience.")
         XCTAssertEqual(LiveCaptionFormatter.audienceText(from: text), "It should move into another batch when the sentence finishes.")
     }
+
+    func testMeetingSummaryExtractsUsefulFallbackNotes() {
+        let transcript = """
+        We agreed to use the local capture path for the meeting notes feature.
+        Chukwudi will review the new Meeting Notes tab tomorrow.
+        The next step is to push the build after tests pass.
+        Should we add speaker diarization after system audio capture works?
+        """
+
+        let summary = MeetingSummaryService.deterministicSummary(from: transcript)
+
+        XCTAssertTrue(summary.title.contains("We agreed"))
+        XCTAssertTrue(summary.overview.contains("local capture path"))
+        XCTAssertTrue(summary.decisions.contains { $0.localizedCaseInsensitiveContains("agreed") })
+        XCTAssertTrue(summary.actionItems.contains { $0.localizedCaseInsensitiveContains("review") })
+        XCTAssertTrue(summary.actionItems.contains { $0.localizedCaseInsensitiveContains("push") })
+        XCTAssertTrue(summary.openQuestions.contains { $0.localizedCaseInsensitiveContains("speaker diarization") })
+    }
+
+    func testMeetingSummaryNormalizesDuplicateItems() {
+        let transcript = "We decided to ship PadKey meeting notes. We decided to ship PadKey meeting notes. Can we add Zoom audio next?"
+        let summary = MeetingSummaryService.deterministicSummary(from: transcript)
+
+        XCTAssertEqual(summary.decisions.count, 1)
+        XCTAssertEqual(summary.openQuestions.count, 1)
+    }
 }

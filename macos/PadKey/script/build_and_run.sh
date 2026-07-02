@@ -244,6 +244,9 @@ case "$MODE" in
   --agent|agent)
     open_app_with_args --show-agent
     ;;
+  --meeting-notes|meeting-notes)
+    open_app_with_args --show-meeting-notes
+    ;;
   --scratchpad|scratchpad)
     open_app_with_args --show-scratchpad
     ;;
@@ -251,7 +254,7 @@ case "$MODE" in
     open_app_with_args --insertion-self-test
     ;;
   *)
-    echo "usage: $0 [run|--debug|--logs|--telemetry|--verify|--hub|--settings|--agent|--scratchpad|--insertion-self-test]" >&2
+    echo "usage: $0 [run|--debug|--logs|--telemetry|--verify|--hub|--settings|--agent|--meeting-notes|--scratchpad|--insertion-self-test]" >&2
     exit 2
     ;;
 esac

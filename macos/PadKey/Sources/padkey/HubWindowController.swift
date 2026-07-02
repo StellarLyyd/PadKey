@@ -12,6 +12,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         case home = "Overview"
         case pipeline = "Dictation"
         case liveCaptions = "Live Captions"
+        case meetingNotes = "Meeting Notes"
         case agent = "Agent Control"
         case signalMonitor = "Signal Monitor"
         case advanced = "Advanced"
@@ -33,6 +34,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
             case .sync: return "waveform.badge.mic"
             case .pipeline: return "point.3.connected.trianglepath.dotted"
             case .liveCaptions: return "captions.bubble"
+            case .meetingNotes: return "list.clipboard"
             case .agent: return "command"
             case .signalMonitor: return "waveform.path.ecg"
             case .advanced: return "slider.horizontal.3"
@@ -51,7 +53,9 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     private let commandCoordinator = MacCommandCoordinator.shared
     private let syncDictationController = DictationController()
     private let liveCaptionController = DictationController()
+    private let meetingNotesController = DictationController()
     private let captionPlayback = CaptionPlaybackService.shared
+    private let meetingSummaryService = MeetingSummaryService()
     private var page: Page = .studio
     private let root = NSStackView()
     private let sidebar = NSStackView()
@@ -92,6 +96,17 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     private weak var liveCaptionStatusLabel: NSTextField?
     private weak var liveCaptionAudienceLabel: NSTextField?
     private weak var liveCaptionMeterView: SyncMeterView?
+    private var meetingIsRecording = false
+    private var meetingStartedAt: Date?
+    private var meetingRawTranscript = ""
+    private var meetingCleanTranscript = ""
+    private var meetingStatus = "Ready to capture"
+    private var meetingSummaryStatus = "Summary ready"
+    private var meetingRenderScheduled = false
+    private var activeMeetingID: UUID?
+    private weak var meetingStatusLabel: NSTextField?
+    private weak var meetingTranscriptLabel: NSTextField?
+    private weak var meetingMeterView: SyncMeterView?
     private weak var agentCommandField: NSTextField?
     private var hardwareStatus = PadKeyHardwareAudioService.shared.status
     private var lastSignalMonitorRenderAt = Date.distantPast
@@ -176,6 +191,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     func windowWillClose(_ notification: Notification) {
         cancelSyncRecording()
         cancelLiveCaptionRecording()
+        cancelMeetingCapture()
     }
 
     func showScratchpad(with text: String? = nil) {
@@ -367,6 +383,9 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         if page == .liveCaptions, next != .liveCaptions {
             cancelLiveCaptionRecording()
         }
+        if page == .meetingNotes, next != .meetingNotes {
+            cancelMeetingCapture()
+        }
         page = next
         buildSidebar()
         render()
@@ -382,6 +401,9 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         }
         if page == .liveCaptions {
             cancelLiveCaptionRecording()
+        }
+        if page == .meetingNotes {
+            cancelMeetingCapture()
         }
         page = .home
         buildSidebar()
@@ -416,6 +438,8 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
             renderPipeline()
         case .liveCaptions:
             renderLiveCaptions()
+        case .meetingNotes:
+            renderMeetingNotes()
         case .agent:
             renderAgentControl()
         case .signalMonitor:
@@ -536,6 +560,298 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         contentStack.addArrangedSubview(liveCaptionBatchList())
         contentStack.addArrangedSubview(sectionLabel("PLAYBACK VOICE"))
         contentStack.addArrangedSubview(liveCaptionVoicePanel())
+    }
+
+    private func renderMeetingNotes() {
+        meetingStatusLabel = nil
+        meetingTranscriptLabel = nil
+        meetingMeterView = nil
+        if let activeMeetingID, !store.meetings.contains(where: { $0.id == activeMeetingID }) {
+            self.activeMeetingID = store.meetings.first?.id
+        } else if activeMeetingID == nil {
+            activeMeetingID = store.meetings.first?.id
+        }
+
+        contentStack.addArrangedSubview(pageHeader("Meeting Notes", buttonTitle: meetingIsRecording ? "Stop capture" : "Start capture", action: #selector(toggleMeetingCapture)))
+        contentStack.addArrangedSubview(subtitle("Capture long-form meeting speech locally, clean the transcript, and turn it into decisions, action items, and open questions without inviting a meeting bot."))
+
+        let metrics = NSStackView()
+        metrics.orientation = .horizontal
+        metrics.spacing = 18
+        let totalMinutes = Int((store.meetings.reduce(0) { $0 + $1.duration } / 60.0).rounded())
+        metrics.addArrangedSubview(metricCard(value: "\(store.meetings.count)", label: "meetings saved"))
+        metrics.addArrangedSubview(metricCard(value: "\(totalMinutes)m", label: "captured locally"))
+        metrics.addArrangedSubview(metricCard(value: activeMeeting?.summaryProvider ?? "Ready", label: "summary engine"))
+        contentStack.addArrangedSubview(metrics)
+
+        contentStack.addArrangedSubview(meetingCapturePanel())
+        contentStack.addArrangedSubview(sectionLabel("CURRENT TRANSCRIPT"))
+        contentStack.addArrangedSubview(meetingTranscriptPanel())
+        contentStack.addArrangedSubview(sectionLabel("SUMMARY"))
+        contentStack.addArrangedSubview(meetingSummaryPanel())
+        contentStack.addArrangedSubview(sectionLabel("SAVED MEETINGS"))
+        contentStack.addArrangedSubview(meetingList())
+    }
+
+    private var activeMeeting: MeetingRecord? {
+        if let activeMeetingID,
+           let selected = store.meetings.first(where: { $0.id == activeMeetingID })
+        {
+            return selected
+        }
+        return store.meetings.first
+    }
+
+    private var meetingDisplayTranscript: String {
+        let current = meetingCleanTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !current.isEmpty { return current }
+        return activeMeeting?.transcript.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private func meetingCapturePanel() -> NSView {
+        let panel = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 12, strokeColor: NSColor.separatorColor.withAlphaComponent(0.42), strokeWidth: 1)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
+
+        let rows = NSStackView()
+        rows.orientation = .vertical
+        rows.alignment = .leading
+        rows.spacing = 14
+
+        let buttons = NSStackView()
+        buttons.orientation = .horizontal
+        buttons.spacing = 10
+        buttons.addArrangedSubview(primaryButton(meetingIsRecording ? "Stop capture" : "Start capture", action: #selector(toggleMeetingCapture)))
+        buttons.addArrangedSubview(primaryButton("Summarize latest", action: #selector(summarizeActiveMeeting), inverted: true))
+        buttons.addArrangedSubview(primaryButton("Copy notes", action: #selector(copyActiveMeetingNotes), inverted: true))
+        buttons.addArrangedSubview(primaryButton("Send to Scratchpad", action: #selector(sendActiveMeetingToScratchpad), inverted: true))
+
+        let meter = SyncMeterView()
+        meter.update(level: meetingIsRecording ? 0.22 : 0)
+        meter.translatesAutoresizingMaskIntoConstraints = false
+        meter.widthAnchor.constraint(equalToConstant: 150).isActive = true
+        meter.heightAnchor.constraint(equalToConstant: 46).isActive = true
+
+        let statusRow = NSStackView()
+        statusRow.orientation = .horizontal
+        statusRow.alignment = .centerY
+        statusRow.spacing = 12
+        statusRow.addArrangedSubview(buttons)
+        statusRow.addArrangedSubview(NSView())
+        statusRow.addArrangedSubview(meter)
+
+        let status = NSTextField(labelWithString: meetingStatus)
+        status.font = .systemFont(ofSize: 12, weight: .semibold)
+        status.textColor = PadKeyTheme.ink
+
+        rows.addArrangedSubview(statusRow)
+        rows.addArrangedSubview(status)
+        rows.addArrangedSubview(settingsDetailRow("Input", store.selectedInputSource.displayName))
+        rows.addArrangedSubview(settingsDetailRow("Engine", store.pipelineSettings.effectiveRecognitionEngine.displayName))
+        rows.addArrangedSubview(settingsDetailRow("Summary", meetingSummaryStatus))
+        rows.addArrangedSubview(settingsDetailRow("Privacy", "Records through PadKey's selected input source and summarizes locally first."))
+
+        panel.addSubview(rows)
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            rows.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 18),
+            rows.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -18),
+            rows.topAnchor.constraint(equalTo: panel.topAnchor, constant: 18),
+            rows.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -18),
+            statusRow.widthAnchor.constraint(equalToConstant: 724)
+        ])
+
+        meetingStatusLabel = status
+        meetingMeterView = meter
+        return panel
+    }
+
+    private func meetingTranscriptPanel() -> NSView {
+        let panel = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 12, strokeColor: NSColor.separatorColor.withAlphaComponent(0.42), strokeWidth: 1)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
+        panel.heightAnchor.constraint(greaterThanOrEqualToConstant: 170).isActive = true
+
+        let transcript = meetingDisplayTranscript
+        let label = NSTextField(wrappingLabelWithString: transcript.isEmpty ? "Start capture and speak naturally. PadKey will clean fillers, punctuation, and dictionary words before saving the transcript." : transcript)
+        label.font = .systemFont(ofSize: transcript.isEmpty ? 14 : 15, weight: transcript.isEmpty ? .medium : .regular)
+        label.textColor = transcript.isEmpty ? PadKeyTheme.secondaryInk : PadKeyTheme.ink
+        label.maximumNumberOfLines = 9
+        label.lineBreakMode = .byWordWrapping
+        label.preferredMaxLayoutWidth = 704
+        label.cell?.wraps = true
+        label.cell?.usesSingleLineMode = false
+
+        panel.addSubview(label)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22),
+            label.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -22),
+            label.topAnchor.constraint(equalTo: panel.topAnchor, constant: 20),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: panel.bottomAnchor, constant: -20)
+        ])
+
+        meetingTranscriptLabel = label
+        return panel
+    }
+
+    private func meetingSummaryPanel() -> NSView {
+        guard let summary = activeMeeting?.summary else {
+            return emptyState("No summary yet", detail: "Stop a capture or choose Summarize latest to generate structured notes.")
+        }
+
+        let panel = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 12, strokeColor: NSColor.separatorColor.withAlphaComponent(0.42), strokeWidth: 1)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 14
+
+        let title = NSTextField(wrappingLabelWithString: summary.title)
+        title.font = .systemFont(ofSize: 18, weight: .bold)
+        title.textColor = PadKeyTheme.ink
+        title.maximumNumberOfLines = 2
+
+        let overview = NSTextField(wrappingLabelWithString: summary.overview)
+        overview.font = .systemFont(ofSize: 13, weight: .regular)
+        overview.textColor = PadKeyTheme.ink
+        overview.maximumNumberOfLines = 5
+        overview.preferredMaxLayoutWidth = 704
+
+        stack.addArrangedSubview(title)
+        stack.addArrangedSubview(overview)
+        stack.addArrangedSubview(summaryList(title: "Decisions", items: summary.decisions))
+        stack.addArrangedSubview(summaryList(title: "Action Items", items: summary.actionItems))
+        stack.addArrangedSubview(summaryList(title: "Open Questions", items: summary.openQuestions))
+        if let meeting = activeMeeting {
+            stack.addArrangedSubview(settingsDetailRow("Generated", "\(meeting.summaryProvider ?? "Local")\(meeting.summaryFallbackReason.map { " fallback: \($0)" } ?? "")"))
+        }
+
+        panel.addSubview(stack)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22),
+            stack.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -22),
+            stack.topAnchor.constraint(equalTo: panel.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -20)
+        ])
+        return panel
+    }
+
+    private func summaryList(title: String, items: [String]) -> NSView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+
+        let heading = NSTextField(labelWithString: title)
+        heading.font = .systemFont(ofSize: 12, weight: .bold)
+        heading.textColor = PadKeyTheme.secondaryInk
+        stack.addArrangedSubview(heading)
+
+        let values = items.isEmpty ? ["None captured."] : items
+        for item in values {
+            let label = NSTextField(wrappingLabelWithString: "- \(item)")
+            label.font = .systemFont(ofSize: 13)
+            label.textColor = PadKeyTheme.ink
+            label.maximumNumberOfLines = 3
+            label.preferredMaxLayoutWidth = 704
+            stack.addArrangedSubview(label)
+        }
+        return stack
+    }
+
+    private func meetingList() -> NSView {
+        let meetings = store.meetings
+        guard !meetings.isEmpty else {
+            return emptyState("No meetings yet", detail: "Start capture, stop when the meeting ends, and PadKey will save a transcript plus summary.")
+        }
+
+        let panel = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 12, strokeColor: NSColor.separatorColor.withAlphaComponent(0.42), strokeWidth: 1)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
+
+        let list = NSStackView()
+        list.orientation = .vertical
+        list.spacing = 0
+        panel.addSubview(list)
+        list.fillSuperview()
+
+        for (index, meeting) in meetings.prefix(8).enumerated() {
+            list.addArrangedSubview(meetingRow(meeting))
+            if index < min(meetings.count, 8) - 1 {
+                list.addArrangedSubview(historySeparator())
+            }
+        }
+        return panel
+    }
+
+    private func meetingRow(_ meeting: MeetingRecord) -> NSView {
+        let actionRailWidth: CGFloat = 248
+        let container = RoundedView(fillColor: activeMeetingID == meeting.id ? PadKeyTheme.softSurface.withAlphaComponent(0.52) : .clear, radius: 0)
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.widthAnchor.constraint(equalToConstant: 760).isActive = true
+        container.heightAnchor.constraint(greaterThanOrEqualToConstant: 104).isActive = true
+
+        let timeLabel = NSTextField(labelWithString: Self.relativeDate(meeting.createdAt))
+        timeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        timeLabel.textColor = PadKeyTheme.secondaryInk
+
+        let titleLabel = NSTextField(wrappingLabelWithString: meeting.title)
+        titleLabel.font = .systemFont(ofSize: 14, weight: .bold)
+        titleLabel.textColor = PadKeyTheme.ink
+        titleLabel.maximumNumberOfLines = 2
+
+        let detail = meeting.summary?.overview ?? meeting.transcript
+        let detailLabel = NSTextField(wrappingLabelWithString: detail)
+        detailLabel.font = .systemFont(ofSize: 12)
+        detailLabel.textColor = PadKeyTheme.secondaryInk
+        detailLabel.maximumNumberOfLines = 2
+        detailLabel.preferredMaxLayoutWidth = 330
+
+        let textStack = NSStackView()
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 6
+        textStack.addArrangedSubview(titleLabel)
+        textStack.addArrangedSubview(detailLabel)
+
+        let open = compactActionButton("Open", identifier: meeting.id.uuidString, action: #selector(openMeeting(_:)))
+        let sum = compactActionButton("Sum", identifier: meeting.id.uuidString, action: #selector(summarizeMeetingFromButton(_:)))
+        let copy = compactActionButton("Copy", identifier: meeting.id.uuidString, action: #selector(copyMeetingNotes(_:)))
+        let note = compactActionButton("Note", identifier: meeting.id.uuidString, action: #selector(sendMeetingToScratchpad(_:)))
+        let actions = NSStackView()
+        actions.orientation = .horizontal
+        actions.spacing = 8
+        actions.alignment = .centerY
+        actions.addArrangedSubview(open)
+        actions.addArrangedSubview(sum)
+        actions.addArrangedSubview(copy)
+        actions.addArrangedSubview(note)
+        actions.translatesAutoresizingMaskIntoConstraints = false
+        actions.widthAnchor.constraint(equalToConstant: actionRailWidth).isActive = true
+
+        [timeLabel, textStack, actions].forEach {
+            container.addSubview($0)
+            $0.translatesAutoresizingMaskIntoConstraints = false
+        }
+
+        NSLayoutConstraint.activate([
+            timeLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 18),
+            timeLabel.topAnchor.constraint(equalTo: container.topAnchor, constant: 18),
+            timeLabel.widthAnchor.constraint(equalToConstant: 108),
+            textStack.leadingAnchor.constraint(equalTo: timeLabel.trailingAnchor, constant: 12),
+            textStack.trailingAnchor.constraint(equalTo: actions.leadingAnchor, constant: -14),
+            textStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 16),
+            textStack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -16),
+            actions.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -18),
+            actions.leadingAnchor.constraint(equalTo: container.trailingAnchor, constant: -(18 + actionRailWidth)),
+            actions.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+
+        return container
     }
 
     private func renderDictionary() {
@@ -3722,6 +4038,315 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         render()
     }
 
+    @objc private func toggleMeetingCapture() {
+        meetingIsRecording ? stopMeetingCapture() : startMeetingCapture()
+    }
+
+    private func startMeetingCapture() {
+        guard !meetingIsRecording else { return }
+        if liveCaptionIsRecording {
+            cancelLiveCaptionRecording()
+        }
+        if syncIsRecording {
+            cancelSyncRecording()
+        }
+
+        meetingIsRecording = true
+        meetingStartedAt = Date()
+        meetingRawTranscript = ""
+        meetingCleanTranscript = ""
+        meetingStatus = "Listening..."
+        meetingSummaryStatus = "Summary ready"
+        meetingNotesController.recognitionEngine = store.pipelineSettings.effectiveRecognitionEngine
+        meetingNotesController.prefersLocalWhisper = store.pipelineSettings.effectiveRecognitionEngine != .appleSpeech
+        meetingNotesController.robustRetryEnabled = store.pipelineSettings.effectiveRobustRetryEnabled
+        meetingNotesController.inputSource = store.selectedInputSource
+        render()
+
+        meetingNotesController.start(
+            onPartial: { [weak self] transcript in
+                DispatchQueue.main.async {
+                    self?.updateMeetingPartial(transcript)
+                }
+            },
+            onMeter: { [weak self] frame in
+                DispatchQueue.main.async {
+                    self?.meetingMeterView?.update(level: frame.level)
+                }
+            },
+            onComplete: { [weak self] result in
+                DispatchQueue.main.async {
+                    self?.finishMeetingCapture(result)
+                }
+            },
+            onError: { [weak self] error in
+                DispatchQueue.main.async {
+                    self?.failMeetingCapture(error)
+                }
+            }
+        )
+    }
+
+    private func updateMeetingPartial(_ transcript: String) {
+        guard meetingIsRecording else { return }
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.isDictationStatusMessage(trimmed) {
+            meetingStatus = trimmed
+            meetingStatusLabel?.stringValue = trimmed
+            return
+        }
+
+        meetingRawTranscript = trimmed
+        meetingCleanTranscript = LiveCaptionFormatter.clean(trimmed, store: store)
+        meetingStatus = meetingCleanTranscript.isEmpty ? "Listening..." : "Capturing meeting..."
+        meetingStatusLabel?.stringValue = meetingStatus
+        meetingTranscriptLabel?.stringValue = meetingDisplayTranscript
+        scheduleMeetingRender()
+    }
+
+    private func stopMeetingCapture() {
+        guard meetingIsRecording else { return }
+        meetingStatus = "Finishing..."
+        meetingStatusLabel?.stringValue = meetingStatus
+        meetingNotesController.stop()
+    }
+
+    private func finishMeetingCapture(_ result: DictationResult) {
+        let raw = result.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? meetingRawTranscript
+            : result.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = LiveCaptionFormatter.clean(raw, store: store)
+        let duration = Date().timeIntervalSince(meetingStartedAt ?? Date())
+
+        meetingIsRecording = false
+        meetingStartedAt = nil
+        meetingRawTranscript = raw
+        meetingCleanTranscript = cleaned
+        meetingMeterView?.update(level: 0)
+
+        guard !cleaned.isEmpty else {
+            meetingStatus = "No meeting text captured"
+            render()
+            NSSound.beep()
+            return
+        }
+
+        let initialSummary = MeetingSummaryService.deterministicSummary(from: cleaned)
+        let record = store.addMeeting(
+            title: initialSummary.title,
+            transcript: cleaned,
+            rawTranscript: raw,
+            duration: duration,
+            inputSource: result.inputSource ?? store.selectedInputSource,
+            audioURL: result.audioURL
+        )
+        activeMeetingID = record.id
+
+        store.addHistory(
+            text: cleaned,
+            rawText: raw,
+            appName: "Meeting Notes",
+            duration: duration,
+            recognitionEngine: result.engine.displayName,
+            usedRobustRetry: result.usedRobustRetry,
+            polishUsed: false,
+            polishProvider: nil,
+            latency: PipelineLatency(recordingDuration: duration, asrDuration: result.asrDuration, polishDuration: nil, insertionDuration: nil, totalDuration: duration),
+            inputSource: result.inputSource ?? store.selectedInputSource,
+            processedTranscript: cleaned,
+            confidenceStatus: result.fallbackReason,
+            audioURL: result.audioURL
+        )
+
+        meetingStatus = "Meeting saved"
+        meetingSummaryStatus = "Summarizing..."
+        render()
+        summarizeMeeting(id: record.id, transcriptOverride: cleaned)
+    }
+
+    private func failMeetingCapture(_ error: Error) {
+        meetingIsRecording = false
+        meetingStartedAt = nil
+        meetingStatus = error.localizedDescription
+        meetingMeterView?.update(level: 0)
+        render()
+        NSSound.beep()
+    }
+
+    private func cancelMeetingCapture() {
+        guard meetingIsRecording else { return }
+        meetingNotesController.cancel()
+        meetingIsRecording = false
+        meetingStartedAt = nil
+        meetingStatus = "Meeting capture stopped"
+        meetingMeterView?.update(level: 0)
+    }
+
+    private func scheduleMeetingRender() {
+        guard page == .meetingNotes, !meetingRenderScheduled else { return }
+        meetingRenderScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self else { return }
+            self.meetingRenderScheduled = false
+            guard self.page == .meetingNotes else { return }
+            self.render()
+        }
+    }
+
+    @objc private func summarizeActiveMeeting() {
+        guard let meeting = activeMeeting else {
+            NSSound.beep()
+            meetingSummaryStatus = "No saved meeting to summarize yet."
+            render()
+            return
+        }
+        summarizeMeeting(id: meeting.id)
+    }
+
+    @objc private func summarizeMeetingFromButton(_ sender: NSButton) {
+        guard
+            let rawID = sender.identifier?.rawValue,
+            let id = UUID(uuidString: rawID)
+        else {
+            NSSound.beep()
+            return
+        }
+        summarizeMeeting(id: id)
+    }
+
+    private func summarizeMeeting(id: UUID, transcriptOverride: String? = nil) {
+        guard let meeting = store.meetings.first(where: { $0.id == id }) else {
+            NSSound.beep()
+            return
+        }
+
+        activeMeetingID = id
+        meetingSummaryStatus = "Summarizing..."
+        if page == .meetingNotes { render() }
+        meetingSummaryService.summarize(
+            transcript: transcriptOverride ?? meeting.transcript,
+            voiceContext: store.voiceSyncPrompt
+        ) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let summaryResult):
+                    self.store.updateMeetingSummary(id: id, result: summaryResult)
+                    self.activeMeetingID = id
+                    self.meetingStatus = "Meeting notes ready"
+                    self.meetingSummaryStatus = summaryResult.fallbackReason == nil
+                        ? "Summary saved with \(summaryResult.provider)."
+                        : "Summary saved with \(summaryResult.provider); \(summaryResult.fallbackReason ?? "")"
+                case .failure(let error):
+                    self.meetingSummaryStatus = error.localizedDescription
+                    NSSound.beep()
+                }
+                if self.page == .meetingNotes {
+                    self.render()
+                }
+            }
+        }
+    }
+
+    @objc private func openMeeting(_ sender: NSButton) {
+        guard
+            let rawID = sender.identifier?.rawValue,
+            let id = UUID(uuidString: rawID)
+        else {
+            return
+        }
+        activeMeetingID = id
+        meetingCleanTranscript = ""
+        meetingRawTranscript = ""
+        render()
+    }
+
+    @objc private func copyActiveMeetingNotes() {
+        guard let meeting = activeMeeting else {
+            let current = meetingDisplayTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !current.isEmpty else {
+                NSSound.beep()
+                return
+            }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(current, forType: .string)
+            meetingSummaryStatus = "Copied current transcript."
+            render()
+            return
+        }
+        copyMeeting(meeting)
+    }
+
+    @objc private func copyMeetingNotes(_ sender: NSButton) {
+        guard
+            let rawID = sender.identifier?.rawValue,
+            let id = UUID(uuidString: rawID),
+            let meeting = store.meetings.first(where: { $0.id == id })
+        else {
+            NSSound.beep()
+            return
+        }
+        copyMeeting(meeting)
+    }
+
+    private func copyMeeting(_ meeting: MeetingRecord) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(meetingExportText(meeting), forType: .string)
+        activeMeetingID = meeting.id
+        meetingSummaryStatus = "Copied meeting notes."
+        render()
+    }
+
+    @objc private func sendActiveMeetingToScratchpad() {
+        guard let meeting = activeMeeting else {
+            NSSound.beep()
+            return
+        }
+        createScratchpadNote(from: meeting)
+    }
+
+    @objc private func sendMeetingToScratchpad(_ sender: NSButton) {
+        guard
+            let rawID = sender.identifier?.rawValue,
+            let id = UUID(uuidString: rawID),
+            let meeting = store.meetings.first(where: { $0.id == id })
+        else {
+            NSSound.beep()
+            return
+        }
+        createScratchpadNote(from: meeting)
+    }
+
+    private func createScratchpadNote(from meeting: MeetingRecord) {
+        let note = store.createNote(title: meeting.title, body: meetingExportText(meeting))
+        activeScratchNoteID = note.id
+        meetingSummaryStatus = "Sent meeting notes to Scratchpad."
+        page = .scratchpad
+        buildSidebar()
+        render()
+        focusScratchpadIfNeeded()
+    }
+
+    private func meetingExportText(_ meeting: MeetingRecord) -> String {
+        var sections: [String] = ["# \(meeting.title)"]
+        sections.append("Captured: \(Self.timeFormatter.string(from: meeting.createdAt))")
+        if let summary = meeting.summary {
+            sections.append("## Summary\n\(summary.overview)")
+            sections.append(markdownList(title: "Decisions", items: summary.decisions))
+            sections.append(markdownList(title: "Action Items", items: summary.actionItems))
+            sections.append(markdownList(title: "Open Questions", items: summary.openQuestions))
+        }
+        sections.append("## Transcript\n\(meeting.transcript)")
+        return sections.joined(separator: "\n\n")
+    }
+
+    private func markdownList(title: String, items: [String]) -> String {
+        let body = items.isEmpty
+            ? "- None captured."
+            : items.map { "- \($0)" }.joined(separator: "\n")
+        return "## \(title)\n\(body)"
+    }
+
     private static func isDictationStatusMessage(_ text: String) -> Bool {
         let lower = text.lowercased()
         return lower.hasPrefix("listening")
@@ -3874,7 +4499,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     }
 
     @objc private func inputSourceDidChange() {
-        guard page == .signalMonitor || page == .agent || page == .pipeline || page == .liveCaptions else { return }
+        guard page == .signalMonitor || page == .agent || page == .pipeline || page == .liveCaptions || page == .meetingNotes else { return }
         DispatchQueue.main.async { [weak self] in self?.render() }
     }
 

@@ -88,6 +88,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.openHub(page: "Agent Control")
             }
         }
+        if arguments.contains("--show-meeting-notes") {
+            openedWindow = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.openHub(page: "Meeting Notes")
+            }
+        }
         if arguments.contains("--show-scratchpad") {
             openedWindow = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
