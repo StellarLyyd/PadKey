@@ -85,6 +85,18 @@ public struct DaemonPermissionStatus: Codable, Equatable {
     }
 }
 
+public struct PermissionRequestResponse: Codable, Equatable {
+    public var permission: String
+    public var granted: Bool
+    public var message: String
+
+    public init(permission: String, granted: Bool, message: String) {
+        self.permission = permission
+        self.granted = granted
+        self.message = message
+    }
+}
+
 public struct PadKeyDaemonStatus: Codable, Equatable {
     public var ok: Bool
     public var service: String
@@ -253,6 +265,67 @@ public struct ComputerUsePlanRequest: Codable, Equatable {
     }
 }
 
+public struct ComputerUseExecutionRequest: Codable, Equatable {
+    public var plan: ComputerUsePlan
+    public var approvalGranted: Bool
+
+    public init(plan: ComputerUsePlan, approvalGranted: Bool = false) {
+        self.plan = plan
+        self.approvalGranted = approvalGranted
+    }
+}
+
+public enum ComputerUseExecutionState: String, Codable, Equatable {
+    case succeeded
+    case blocked
+    case failed
+    case skipped
+}
+
+public struct ComputerUseActionResult: Codable, Equatable {
+    public var action: ComputerUseAction
+    public var state: ComputerUseExecutionState
+    public var verified: Bool
+    public var message: String
+
+    public init(
+        action: ComputerUseAction,
+        state: ComputerUseExecutionState,
+        verified: Bool,
+        message: String
+    ) {
+        self.action = action
+        self.state = state
+        self.verified = verified
+        self.message = message
+    }
+}
+
+public struct ComputerUseExecutionResponse: Codable, Equatable {
+    public var ok: Bool
+    public var plan: ComputerUsePlan
+    public var beforeObservation: ObservationSnapshot
+    public var afterObservation: ObservationSnapshot
+    public var results: [ComputerUseActionResult]
+    public var message: String
+
+    public init(
+        ok: Bool,
+        plan: ComputerUsePlan,
+        beforeObservation: ObservationSnapshot,
+        afterObservation: ObservationSnapshot,
+        results: [ComputerUseActionResult],
+        message: String
+    ) {
+        self.ok = ok
+        self.plan = plan
+        self.beforeObservation = beforeObservation
+        self.afterObservation = afterObservation
+        self.results = results
+        self.message = message
+    }
+}
+
 public enum ComputerUsePlanValidationError: LocalizedError, Equatable {
     case emptyInstruction
     case tooManyActions
@@ -289,6 +362,13 @@ public enum ProductionSafetyPolicy {
         let combined = ([instruction] + actions.flatMap { [$0.target, $0.text, $0.value, $0.key, $0.direction].compactMap { $0 } })
             .joined(separator: " ")
             .lowercased()
+        let appNavigationOnly = !actions.isEmpty && actions.allSatisfy { [.openApp, .switchApp].contains($0.tool) }
+        if appNavigationOnly {
+            if combined.contains("terminal") || combined.contains("iterm") || combined.contains("shell") {
+                return .destructive
+            }
+            return .reversible
+        }
         if hardConfirmTerms.contains(where: { combined.contains($0) }) {
             return .destructive
         }
@@ -322,7 +402,11 @@ public enum ProductionSafetyPolicy {
     public static func validate(_ plan: ComputerUsePlan) throws {
         guard plan.actions.count <= 4 else { throw ComputerUsePlanValidationError.tooManyActions }
         if plan.type == .actionPlan || plan.type == .multiStepPlan {
-            guard plan.supportTier.allowsExecution else { throw ComputerUsePlanValidationError.unsupportedAppTier }
+            let allowedWithoutAppControl: Set<ComputerUseActionTool> = [.openApp, .switchApp, .wait, .reobserve, .screenshot, .ocrQuery]
+            let onlyGlobalOrReadOnlyActions = plan.actions.allSatisfy { allowedWithoutAppControl.contains($0.tool) }
+            guard plan.supportTier.allowsExecution || onlyGlobalOrReadOnlyActions else {
+                throw ComputerUsePlanValidationError.unsupportedAppTier
+            }
         }
         for action in plan.actions {
             switch action.tool {
@@ -432,6 +516,19 @@ public enum DeterministicPlanningGateway {
             type = .actionPlan
             spoken = lower.hasPrefix("switch") ? "Switching to \(appName)." : "Opening \(appName)."
             reason = "Deterministic app open/switch plan"
+        } else if lower.contains("new note") || lower.contains("make a note") || lower.contains("create a note") || lower.contains("create note") {
+            actions = [
+                ComputerUseAction(tool: .openApp, value: "notes"),
+                ComputerUseAction(tool: .shortcut, key: "command+n")
+            ]
+            type = .multiStepPlan
+            spoken = "Opening Notes and creating a new note."
+            reason = "Natural note creation plan over the shared execution loop"
+        } else if lower.contains("new chat") {
+            actions = [ComputerUseAction(tool: .click, target: "New Chat")]
+            type = .actionPlan
+            spoken = "Looking for the New Chat control."
+            reason = "Visible-control plan for chat-style apps"
         } else if lower.contains("what") && (lower.contains("screen") || lower.contains("see") || lower.contains("app")) {
             actions = [ComputerUseAction(tool: .screenshot), ComputerUseAction(tool: .ocrQuery)]
             type = .actionPlan

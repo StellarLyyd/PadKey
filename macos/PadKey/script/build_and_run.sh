@@ -49,10 +49,18 @@ fi
 
 pkill -x "$PRODUCT_NAME" >/dev/null 2>&1 || true
 
-if [ ! -d "$STUDIO_ROOT/node_modules" ]; then
-  npm --prefix "$STUDIO_ROOT" ci
+if [ "${PADKEY_SKIP_STUDIO_BUILD:-0}" = "1" ]; then
+  if [ ! -f "$STUDIO_DIST/index.html" ]; then
+    echo "PADKEY_SKIP_STUDIO_BUILD=1 was set, but Studio build is missing at $STUDIO_DIST" >&2
+    exit 1
+  fi
+  echo "Reusing existing PadKey Studio build at $STUDIO_DIST"
+else
+  if [ ! -d "$STUDIO_ROOT/node_modules" ]; then
+    npm --prefix "$STUDIO_ROOT" ci
+  fi
+  npm --prefix "$STUDIO_ROOT" run build -- --base=/studio/
 fi
-npm --prefix "$STUDIO_ROOT" run build -- --base=/studio/
 
 swift build --product "$PRODUCT_NAME"
 swift build --product "$DAEMON_NAME"

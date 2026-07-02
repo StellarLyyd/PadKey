@@ -28,6 +28,44 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertThrowsError(try ProductionSafetyPolicy.validate(plan))
     }
 
+    func testReadOnlyContextStillAllowsGlobalAppNavigation() {
+        let plan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Opening Safari.",
+            actions: [ComputerUseAction(tool: .openApp, value: "safari")],
+            risk: .reversible,
+            requiresApproval: false,
+            supportTier: .readOnlyContext,
+            reason: "Global app navigation"
+        )
+
+        XCTAssertNoThrow(try ProductionSafetyPolicy.validate(plan))
+    }
+
+    func testOpenMessagesIsNotTreatedLikeSendingMessage() {
+        let actions = [ComputerUseAction(tool: .openApp, value: "messages")]
+        let risk = ProductionSafetyPolicy.risk(for: "open Messages", actions: actions)
+
+        XCTAssertEqual(risk, .reversible)
+        XCTAssertFalse(ProductionSafetyPolicy.requiresApproval(
+            mode: .approveForMe,
+            risk: risk,
+            supportTier: .fullySupported
+        ))
+    }
+
+    func testOpenTerminalStillRequiresHardApproval() {
+        let actions = [ComputerUseAction(tool: .openApp, value: "terminal")]
+        let risk = ProductionSafetyPolicy.risk(for: "open Terminal", actions: actions)
+
+        XCTAssertEqual(risk, .destructive)
+        XCTAssertTrue(ProductionSafetyPolicy.requiresApproval(
+            mode: .fullAccess,
+            risk: risk,
+            supportTier: .fullySupported
+        ))
+    }
+
     func testSupportMatrixKeepsTerminalReadOnly() {
         XCTAssertEqual(
             AppSupportMatrix.tier(for: "com.apple.Terminal", appName: "Terminal"),
@@ -64,9 +102,100 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertFalse(plan.requiresApproval)
     }
 
-    func testDeterministicPlannerHandlesNaturalUnknownAsMultiStepReobserve() throws {
+    func testDeterministicPlannerProducesNewNotePlan() throws {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "Codex",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .assisted,
+            accessibilityElementCount: 10,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "make a new note",
+            accessMode: .approveForMe,
+            observation: observation
+        ))
+
+        XCTAssertEqual(plan.type, .multiStepPlan)
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .shortcut])
+        XCTAssertEqual(plan.actions.first?.value, "notes")
+        XCTAssertEqual(plan.actions.last?.key, "command+n")
+        XCTAssertFalse(plan.requiresApproval)
+    }
+
+    func testExecutionResponseEncodesTypedContract() throws {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "PadKey",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .fullySupported,
+            accessibilityElementCount: 10,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+        let plan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Opening Safari.",
+            actions: [ComputerUseAction(tool: .openApp, value: "safari")],
+            risk: .reversible,
+            requiresApproval: false,
+            supportTier: .fullySupported,
+            reason: "Test"
+        )
+        let response = ComputerUseExecutionResponse(
+            ok: true,
+            plan: plan,
+            beforeObservation: observation,
+            afterObservation: observation,
+            results: [
+                ComputerUseActionResult(
+                    action: plan.actions[0],
+                    state: .succeeded,
+                    verified: true,
+                    message: "Safari is frontmost."
+                )
+            ],
+            message: "Opening Safari."
+        )
+
+        let data = try JSONEncoder().encode(response)
+        let decoded = try JSONDecoder().decode(ComputerUseExecutionResponse.self, from: data)
+        XCTAssertEqual(decoded, response)
+    }
+
+    func testDeterministicPlannerHandlesVisibleNewChatControl() throws {
         let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
             instruction: "new chat in this app",
+            accessMode: .approveForMe,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "Codex",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .assisted,
+                accessibilityElementCount: 100,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.type, .actionPlan)
+        XCTAssertEqual(plan.actions.first?.tool, .click)
+        XCTAssertEqual(plan.actions.first?.target, "New Chat")
+        XCTAssertEqual(plan.supportTier, .assisted)
+    }
+
+    func testDeterministicPlannerHandlesNaturalUnknownAsMultiStepReobserve() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "do the next thing in this app",
             accessMode: .approveForMe,
             observation: ObservationSnapshot(
                 capturedAt: Date(),

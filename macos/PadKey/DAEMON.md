@@ -31,11 +31,22 @@ Uninstall it:
 ~/Applications/PadKey.app/Contents/Resources/Tools/padkeyctl diagnose
 ~/Applications/PadKey.app/Contents/Resources/Tools/padkeyctl observe
 ~/Applications/PadKey.app/Contents/Resources/Tools/padkeyctl eval
+~/Applications/PadKey.app/Contents/Resources/Tools/padkeyctl request-accessibility
 ~/Applications/PadKey.app/Contents/Resources/Tools/padkeyctl plan "open Safari"
+~/Applications/PadKey.app/Contents/Resources/Tools/padkeyctl run "open Safari"
+~/Applications/PadKey.app/Contents/Resources/Tools/padkeyctl run "hello"
 ```
 
 ## Current Runtime Boundary
 
-The daemon now owns the status surface, observation snapshot, deterministic planning gateway, support-tier matrix, safety policy, eval manifest, and JSONL event log. Executor and verifier are intentionally reported as not ready until action execution migrates behind the daemon.
+The daemon now owns the status surface, observation snapshot, deterministic planning gateway, support-tier matrix, safety policy, eval manifest, JSONL event log, safe action executor, and verification response contract.
+
+`padkeyctl run` performs one full local turn:
+
+```text
+instruction -> observe -> plan -> safety gate -> execute -> verify -> observe
+```
+
+The first executor covers app open/switch, wait/re-observe, screen-permission checks, keyboard shortcuts, typing, scrolling, and visible AX controls. AX controls, typing, shortcuts, and scrolling require Accessibility permission for `padkeyd`. Use `padkeyctl request-accessibility` to trigger the macOS permission panel.
 
 If `padkeyctl status` reports Accessibility is missing, grant Accessibility to `padkeyd` or the packaged `PadKey.app` tools in System Settings. macOS treats the daemon binary as its own process, so this can differ from the foreground app permission.
