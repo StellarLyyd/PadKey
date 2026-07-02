@@ -7,6 +7,8 @@ enum PadKeyTheme {
     static let softSurface = NSColor(calibratedRed: 0.935, green: 0.923, blue: 0.895, alpha: 1.0)
     static let ink = NSColor(calibratedRed: 0.090, green: 0.088, blue: 0.083, alpha: 1.0)
     static let secondaryInk = NSColor(calibratedRed: 0.420, green: 0.405, blue: 0.380, alpha: 1.0)
+    static let primaryFill = NSColor(calibratedRed: 0.170, green: 0.405, blue: 0.390, alpha: 1.0)
+    static let heroBackground = NSColor(calibratedRed: 0.090, green: 0.088, blue: 0.083, alpha: 1.0)
     static let teal = NSColor(calibratedRed: 0.170, green: 0.405, blue: 0.390, alpha: 1.0)
     static let mint = NSColor(calibratedRed: 0.520, green: 0.780, blue: 0.730, alpha: 1.0)
     static let purple = NSColor(calibratedRed: 0.655, green: 0.420, blue: 0.910, alpha: 1.0)
@@ -88,6 +90,7 @@ final class HoverButton: NSButton {
         isBordered = false
         bezelStyle = .regularSquare
         wantsLayer = true
+        cornerRadius = 6
         layer?.cornerRadius = cornerRadius
         font = .systemFont(ofSize: 13, weight: .semibold)
         contentTintColor = PadKeyTheme.ink

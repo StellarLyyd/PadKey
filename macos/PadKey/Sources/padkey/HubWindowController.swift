@@ -62,8 +62,8 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     private let contentHost = NSView()
     private let content = RoundedView(
         fillColor: PadKeyTheme.raisedPanelBackground,
-        radius: 24,
-        strokeColor: NSColor.white.withAlphaComponent(0.62),
+        radius: 10,
+        strokeColor: NSColor.separatorColor.withAlphaComponent(0.22),
         strokeWidth: 1
     )
     private let contentScrollView = NSScrollView()
@@ -222,7 +222,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
 
         sidebar.orientation = .vertical
         sidebar.alignment = .leading
-        sidebar.spacing = 8
+        sidebar.spacing = 6
         sidebar.edgeInsets = NSEdgeInsets(top: 28, left: 14, bottom: 18, right: 14)
         sidebarContainer.addSubview(sidebar)
         sidebar.fillSuperview()
@@ -230,8 +230,8 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
         contentStack.distribution = .fill
-        contentStack.spacing = 22
-        contentStack.edgeInsets = NSEdgeInsets(top: 44, left: 40, bottom: 40, right: 40)
+        contentStack.spacing = 16
+        contentStack.edgeInsets = NSEdgeInsets(top: 32, left: 32, bottom: 32, right: 32)
 
         contentScrollView.drawsBackground = false
         contentScrollView.borderType = .noBorder
@@ -256,7 +256,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         contentHost.translatesAutoresizingMaskIntoConstraints = false
         contentHost.widthAnchor.constraint(greaterThanOrEqualToConstant: Layout.contentMinimumWidth).isActive = true
         contentHost.addSubview(content)
-        content.fillSuperview(insets: NSEdgeInsets(top: 20, left: 22, bottom: 20, right: 22))
+        content.fillSuperview(insets: NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16))
         configureRaisedContentSurface()
 
         root.addArrangedSubview(sidebarContainer)
@@ -270,8 +270,8 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         content.layer?.masksToBounds = false
         content.layer?.shadowColor = NSColor.black.withAlphaComponent(0.18).cgColor
         content.layer?.shadowOpacity = 1
-        content.layer?.shadowRadius = 10
-        content.layer?.shadowOffset = CGSize(width: 0, height: -5)
+        content.layer?.shadowRadius = 6
+        content.layer?.shadowOffset = CGSize(width: 0, height: -2)
     }
 
     private func buildSidebar() {
@@ -609,28 +609,28 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     }
 
     private func meetingCapturePanel() -> NSView {
-        let panel = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 12, strokeColor: NSColor.separatorColor.withAlphaComponent(0.42), strokeWidth: 1)
+        let panel = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 8, strokeColor: NSColor.separatorColor.withAlphaComponent(0.36), strokeWidth: 1)
         panel.translatesAutoresizingMaskIntoConstraints = false
         panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
 
         let rows = NSStackView()
         rows.orientation = .vertical
         rows.alignment = .leading
-        rows.spacing = 14
+        rows.spacing = 10
 
         let buttons = NSStackView()
         buttons.orientation = .horizontal
-        buttons.spacing = 10
+        buttons.spacing = 8
         buttons.addArrangedSubview(primaryButton(meetingIsRecording ? "Stop capture" : "Start capture", action: #selector(toggleMeetingCapture)))
-        buttons.addArrangedSubview(primaryButton("Summarize latest", action: #selector(summarizeActiveMeeting), inverted: true))
-        buttons.addArrangedSubview(primaryButton("Copy notes", action: #selector(copyActiveMeetingNotes), inverted: true))
-        buttons.addArrangedSubview(primaryButton("Send to Scratchpad", action: #selector(sendActiveMeetingToScratchpad), inverted: true))
+        buttons.addArrangedSubview(primaryButton("Summarize", action: #selector(summarizeActiveMeeting), inverted: true))
+        buttons.addArrangedSubview(primaryButton("Copy", action: #selector(copyActiveMeetingNotes), inverted: true))
+        buttons.addArrangedSubview(primaryButton("Scratchpad", action: #selector(sendActiveMeetingToScratchpad), inverted: true))
 
         let meter = SyncMeterView()
         meter.update(level: meetingIsRecording ? 0.22 : 0)
         meter.translatesAutoresizingMaskIntoConstraints = false
-        meter.widthAnchor.constraint(equalToConstant: 150).isActive = true
-        meter.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        meter.widthAnchor.constraint(equalToConstant: 118).isActive = true
+        meter.heightAnchor.constraint(equalToConstant: 36).isActive = true
 
         let statusRow = NSStackView()
         statusRow.orientation = .horizontal
@@ -654,11 +654,11 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         panel.addSubview(rows)
         rows.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            rows.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 18),
-            rows.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -18),
-            rows.topAnchor.constraint(equalTo: panel.topAnchor, constant: 18),
-            rows.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -18),
-            statusRow.widthAnchor.constraint(equalToConstant: 724)
+            rows.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 14),
+            rows.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -14),
+            rows.topAnchor.constraint(equalTo: panel.topAnchor, constant: 14),
+            rows.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -14),
+            statusRow.widthAnchor.constraint(equalToConstant: 732)
         ])
 
         meetingStatusLabel = status
@@ -667,16 +667,16 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     }
 
     private func meetingTranscriptPanel() -> NSView {
-        let panel = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 12, strokeColor: NSColor.separatorColor.withAlphaComponent(0.42), strokeWidth: 1)
+        let panel = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 8, strokeColor: NSColor.separatorColor.withAlphaComponent(0.36), strokeWidth: 1)
         panel.translatesAutoresizingMaskIntoConstraints = false
         panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
-        panel.heightAnchor.constraint(greaterThanOrEqualToConstant: 170).isActive = true
+        panel.heightAnchor.constraint(greaterThanOrEqualToConstant: 138).isActive = true
 
         let transcript = meetingDisplayTranscript
         let label = NSTextField(wrappingLabelWithString: transcript.isEmpty ? "Start capture and speak naturally. PadKey will clean fillers, punctuation, and dictionary words before saving the transcript." : transcript)
         label.font = .systemFont(ofSize: transcript.isEmpty ? 14 : 15, weight: transcript.isEmpty ? .medium : .regular)
         label.textColor = transcript.isEmpty ? PadKeyTheme.secondaryInk : PadKeyTheme.ink
-        label.maximumNumberOfLines = 9
+        label.maximumNumberOfLines = 7
         label.lineBreakMode = .byWordWrapping
         label.preferredMaxLayoutWidth = 704
         label.cell?.wraps = true
@@ -685,10 +685,10 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         panel.addSubview(label)
         label.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22),
-            label.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -22),
-            label.topAnchor.constraint(equalTo: panel.topAnchor, constant: 20),
-            label.bottomAnchor.constraint(lessThanOrEqualTo: panel.bottomAnchor, constant: -20)
+            label.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 16),
+            label.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -16),
+            label.topAnchor.constraint(equalTo: panel.topAnchor, constant: 14),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: panel.bottomAnchor, constant: -14)
         ])
 
         meetingTranscriptLabel = label
@@ -700,17 +700,17 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
             return emptyState("No summary yet", detail: "Stop a capture or choose Summarize latest to generate structured notes.")
         }
 
-        let panel = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 12, strokeColor: NSColor.separatorColor.withAlphaComponent(0.42), strokeWidth: 1)
+        let panel = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 8, strokeColor: NSColor.separatorColor.withAlphaComponent(0.36), strokeWidth: 1)
         panel.translatesAutoresizingMaskIntoConstraints = false
         panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
 
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 14
+        stack.spacing = 10
 
         let title = NSTextField(wrappingLabelWithString: summary.title)
-        title.font = .systemFont(ofSize: 18, weight: .bold)
+        title.font = .systemFont(ofSize: 17, weight: .bold)
         title.textColor = PadKeyTheme.ink
         title.maximumNumberOfLines = 2
 
@@ -732,10 +732,10 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         panel.addSubview(stack)
         stack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22),
-            stack.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -22),
-            stack.topAnchor.constraint(equalTo: panel.topAnchor, constant: 20),
-            stack.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -20)
+            stack.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: panel.topAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -14)
         ])
         return panel
     }
@@ -989,7 +989,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     }
 
     private func liveCaptionAudiencePanel() -> NSView {
-        let panel = RoundedView(fillColor: PadKeyTheme.ink, radius: 14)
+        let panel = RoundedView(fillColor: PadKeyTheme.heroBackground, radius: 10)
         panel.translatesAutoresizingMaskIntoConstraints = false
         panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
         panel.heightAnchor.constraint(equalToConstant: 360).isActive = true
@@ -1460,35 +1460,40 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     }
 
     private func agentRuntimeHeader() -> NSView {
-        let panel = RoundedView(fillColor: PadKeyTheme.ink, radius: 14)
+        let panel = RoundedView(
+            fillColor: PadKeyTheme.panelBackground,
+            radius: 8,
+            strokeColor: NSColor.separatorColor.withAlphaComponent(0.36),
+            strokeWidth: 1
+        )
         panel.translatesAutoresizingMaskIntoConstraints = false
         panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
-        panel.heightAnchor.constraint(greaterThanOrEqualToConstant: 188).isActive = true
+        panel.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
 
-        let badge = NSTextField(labelWithString: "Native runtime wired")
+        let badge = NSTextField(labelWithString: "RUNTIME")
         badge.font = .systemFont(ofSize: 11, weight: .bold)
-        badge.textColor = PadKeyTheme.ink
+        badge.textColor = .white
         badge.alignment = .center
         badge.wantsLayer = true
-        badge.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.86).cgColor
+        badge.layer?.backgroundColor = PadKeyTheme.primaryFill.cgColor
         badge.layer?.cornerRadius = 6
         badge.translatesAutoresizingMaskIntoConstraints = false
-        badge.widthAnchor.constraint(equalToConstant: 138).isActive = true
+        badge.widthAnchor.constraint(equalToConstant: 78).isActive = true
         badge.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
-        let headline = NSTextField(wrappingLabelWithString: "Voice control for the whole Mac")
-        headline.font = .systemFont(ofSize: 26, weight: .bold)
-        headline.textColor = .white
+        let headline = NSTextField(wrappingLabelWithString: "Whole-Mac voice control")
+        headline.font = .systemFont(ofSize: 22, weight: .bold)
+        headline.textColor = PadKeyTheme.ink
         headline.maximumNumberOfLines = 2
 
-        let body = NSTextField(wrappingLabelWithString: "No wake phrase required. PadKey cleans spoken text, understands personal vocabulary, chats through the local model, and routes agent speech into a live frontmost-app runtime with native Accessibility.")
+        let body = NSTextField(wrappingLabelWithString: "No wake phrase. Speech is cleaned, routed through local intent/planning, then executed through Accessibility with the selected approval mode.")
         body.font = .systemFont(ofSize: 13, weight: .semibold)
-        body.textColor = NSColor.white.withAlphaComponent(0.86)
-        body.maximumNumberOfLines = 3
+        body.textColor = PadKeyTheme.secondaryInk
+        body.maximumNumberOfLines = 2
 
-        let source = NSTextField(labelWithString: "Input: \(store.selectedInputSource.displayName)")
+        let source = NSTextField(labelWithString: "\(store.selectedInputSource.displayName)  •  \(store.pipelineSettings.effectiveAccessMode.title)")
         source.font = .systemFont(ofSize: 12, weight: .bold)
-        source.textColor = PadKeyTheme.mint
+        source.textColor = PadKeyTheme.teal
 
         [badge, headline, body, source].forEach {
             panel.addSubview($0)
@@ -1496,17 +1501,17 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         }
 
         NSLayoutConstraint.activate([
-            badge.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22),
-            badge.topAnchor.constraint(equalTo: panel.topAnchor, constant: 22),
+            badge.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 18),
+            badge.topAnchor.constraint(equalTo: panel.topAnchor, constant: 18),
             headline.leadingAnchor.constraint(equalTo: badge.leadingAnchor),
             headline.trailingAnchor.constraint(lessThanOrEqualTo: panel.trailingAnchor, constant: -22),
-            headline.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 16),
+            headline.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 12),
             body.leadingAnchor.constraint(equalTo: headline.leadingAnchor),
-            body.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -24),
-            body.topAnchor.constraint(equalTo: headline.bottomAnchor, constant: 10),
+            body.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -18),
+            body.topAnchor.constraint(equalTo: headline.bottomAnchor, constant: 8),
             source.leadingAnchor.constraint(equalTo: headline.leadingAnchor),
-            source.topAnchor.constraint(equalTo: body.bottomAnchor, constant: 14),
-            source.bottomAnchor.constraint(lessThanOrEqualTo: panel.bottomAnchor, constant: -20)
+            source.topAnchor.constraint(equalTo: body.bottomAnchor, constant: 10),
+            source.bottomAnchor.constraint(lessThanOrEqualTo: panel.bottomAnchor, constant: -16)
         ])
 
         return panel
@@ -1576,14 +1581,14 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     }
 
     private func agentCapabilityTile(value: String, label: String, detail: String, accent: NSColor) -> NSView {
-        let tile = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 10, strokeColor: NSColor.separatorColor.withAlphaComponent(0.36), strokeWidth: 1)
+        let tile = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 8, strokeColor: NSColor.separatorColor.withAlphaComponent(0.32), strokeWidth: 1)
         tile.translatesAutoresizingMaskIntoConstraints = false
         tile.widthAnchor.constraint(equalToConstant: 144).isActive = true
-        tile.heightAnchor.constraint(greaterThanOrEqualToConstant: 114).isActive = true
+        tile.heightAnchor.constraint(greaterThanOrEqualToConstant: 94).isActive = true
 
         let bar = RoundedView(fillColor: accent, radius: 3)
         let valueLabel = NSTextField(labelWithString: value)
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: 22, weight: .bold)
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 18, weight: .bold)
         valueLabel.textColor = PadKeyTheme.ink
 
         let labelView = NSTextField(labelWithString: label.uppercased())
@@ -1601,18 +1606,18 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         }
 
         NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo: tile.leadingAnchor, constant: 12),
-            bar.topAnchor.constraint(equalTo: tile.topAnchor, constant: 14),
-            bar.bottomAnchor.constraint(equalTo: tile.bottomAnchor, constant: -14),
+            bar.leadingAnchor.constraint(equalTo: tile.leadingAnchor, constant: 10),
+            bar.topAnchor.constraint(equalTo: tile.topAnchor, constant: 12),
+            bar.bottomAnchor.constraint(equalTo: tile.bottomAnchor, constant: -12),
             bar.widthAnchor.constraint(equalToConstant: 5),
-            valueLabel.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 12),
-            valueLabel.topAnchor.constraint(equalTo: tile.topAnchor, constant: 14),
+            valueLabel.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 10),
+            valueLabel.topAnchor.constraint(equalTo: tile.topAnchor, constant: 12),
             labelView.leadingAnchor.constraint(equalTo: valueLabel.leadingAnchor),
-            labelView.topAnchor.constraint(equalTo: valueLabel.bottomAnchor, constant: 5),
+            labelView.topAnchor.constraint(equalTo: valueLabel.bottomAnchor, constant: 4),
             detailLabel.leadingAnchor.constraint(equalTo: valueLabel.leadingAnchor),
-            detailLabel.trailingAnchor.constraint(equalTo: tile.trailingAnchor, constant: -12),
-            detailLabel.topAnchor.constraint(equalTo: labelView.bottomAnchor, constant: 10),
-            detailLabel.bottomAnchor.constraint(lessThanOrEqualTo: tile.bottomAnchor, constant: -12)
+            detailLabel.trailingAnchor.constraint(equalTo: tile.trailingAnchor, constant: -10),
+            detailLabel.topAnchor.constraint(equalTo: labelView.bottomAnchor, constant: 7),
+            detailLabel.bottomAnchor.constraint(lessThanOrEqualTo: tile.bottomAnchor, constant: -10)
         ])
 
         return tile
@@ -1896,7 +1901,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         badge.font = .systemFont(ofSize: 11, weight: .bold)
         badge.textColor = .white
         badge.wantsLayer = true
-        badge.layer?.backgroundColor = PadKeyTheme.ink.cgColor
+        badge.layer?.backgroundColor = PadKeyTheme.primaryFill.cgColor
         badge.layer?.cornerRadius = 6
         badge.alignment = .center
         badge.translatesAutoresizingMaskIntoConstraints = false
@@ -2203,17 +2208,17 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     }
 
     private func metricCard(value: String, label: String) -> NSView {
-        let card = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 10, strokeColor: NSColor.separatorColor.withAlphaComponent(0.5), strokeWidth: 1)
+        let card = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 8, strokeColor: NSColor.separatorColor.withAlphaComponent(0.38), strokeWidth: 1)
         card.translatesAutoresizingMaskIntoConstraints = false
         card.widthAnchor.constraint(equalToConstant: 232).isActive = true
-        card.heightAnchor.constraint(equalToConstant: 120).isActive = true
+        card.heightAnchor.constraint(equalToConstant: 92).isActive = true
 
         let valueLabel = NSTextField(labelWithString: value)
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: 28, weight: .bold)
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 22, weight: .bold)
         valueLabel.textColor = PadKeyTheme.ink
 
         let labelView = NSTextField(labelWithString: label.uppercased())
-        labelView.font = .systemFont(ofSize: 11, weight: .bold)
+        labelView.font = .systemFont(ofSize: 10, weight: .bold)
         labelView.textColor = PadKeyTheme.secondaryInk
 
         card.addSubview(valueLabel)
@@ -2222,9 +2227,9 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         labelView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             valueLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            valueLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 22),
+            valueLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
             labelView.leadingAnchor.constraint(equalTo: valueLabel.leadingAnchor),
-            labelView.topAnchor.constraint(equalTo: valueLabel.bottomAnchor, constant: 10)
+            labelView.topAnchor.constraint(equalTo: valueLabel.bottomAnchor, constant: 8)
         ])
 
         return card
@@ -3039,7 +3044,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         button.action = action
         button.identifier = NSUserInterfaceItemIdentifier(identifier)
         button.font = .systemFont(ofSize: 12, weight: .bold)
-        button.normalColor = selected ? PadKeyTheme.ink : PadKeyTheme.softSurface
+        button.normalColor = selected ? PadKeyTheme.primaryFill : PadKeyTheme.softSurface
         button.hoverColor = selected ? PadKeyTheme.teal : PadKeyTheme.softSurface.withAlphaComponent(0.72)
         button.contentTintColor = selected ? .white : PadKeyTheme.ink
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -3731,12 +3736,12 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         button.title = title
         button.target = self
         button.action = action
-        button.normalColor = inverted ? PadKeyTheme.panelBackground : PadKeyTheme.ink
-        button.hoverColor = inverted ? NSColor.white : PadKeyTheme.teal
+        button.normalColor = inverted ? PadKeyTheme.panelBackground : PadKeyTheme.primaryFill
+        button.hoverColor = inverted ? PadKeyTheme.softSurface : PadKeyTheme.primaryFill.withAlphaComponent(0.82)
         button.contentTintColor = inverted ? PadKeyTheme.ink : .white
         button.translatesAutoresizingMaskIntoConstraints = false
-        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 116).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 104).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 28).isActive = true
         return button
     }
 
@@ -3751,8 +3756,8 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         button.hoverColor = PadKeyTheme.mint.withAlphaComponent(0.42)
         button.contentTintColor = PadKeyTheme.ink
         button.translatesAutoresizingMaskIntoConstraints = false
-        button.widthAnchor.constraint(equalToConstant: 54).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        button.widthAnchor.constraint(equalToConstant: 50).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 26).isActive = true
         return button
     }
 
