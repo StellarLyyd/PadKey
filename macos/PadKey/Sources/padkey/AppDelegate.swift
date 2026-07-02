@@ -308,11 +308,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let targetName = targetInsertionField?.appName ?? targetApplication?.localizedName
         let sourceHelp = source.isPadKeyHardware ? "\(source.statusDetail) Release fn to transcribe." : help
         floatingBar.setStatus(status, detail: targetName.map { "\(sourceHelp) Target: \($0)." } ?? sourceHelp)
+        commandCoordinator.noteCaptureStarted(
+            inputSource: source,
+            hardwareStatus: PadKeyHardwareAudioService.shared.status
+        )
         scheduleRecordingTimeout()
 
         dictationController.start(
             onPartial: { [weak self] transcript in
                 guard let self else { return }
+                self.commandCoordinator.notePartialTranscript(transcript)
                 let displayText = self.process(transcript)
                 let statusText: String
                 if displayText.localizedCaseInsensitiveContains("Transcribing") {
@@ -359,6 +364,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         processedTranscript = store.applyPersonalRules(to: processedTranscript)
         processedTranscript = stripPressEnterCommand(from: processedTranscript)
         let deliveryContext = captureDeliveryContext()
+        commandCoordinator.noteTranscriptionComplete(
+            rawTranscript: rawTranscript,
+            processedTranscript: processedTranscript,
+            result: result
+        )
 
         guard !processedTranscript.isEmpty else {
             floatingBar.flash("No speech detected", detail: "Try again with a little more audio.")
@@ -372,6 +382,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             hasFocusedTextTarget: deliveryContext.targetField != nil,
             targetIsPasteboardOnly: deliveryContext.targetField?.pasteboardOnly ?? false,
             agentFallbackEnabled: store.pipelineSettings.effectiveAgentFallbackEnabled
+        )
+        commandCoordinator.noteRoutingDecision(
+            routingDecision,
+            transcript: processedTranscript,
+            appName: deliveryContext.targetApplication?.localizedName ?? deliveryContext.targetField?.appName
         )
 
         if routingDecision.routesToAgent {

@@ -300,9 +300,11 @@ final class MacCommandCoordinator {
     private let accessibility = AccessibilityTreeService.shared
     private let planner = AppActionPlanner()
     private let localModel = LocalModelClient()
+    private let sessionTracker = VoiceSessionTracker()
     private let speech = NSSpeechSynthesizer()
     private var pendingConfirmations: [String: PendingConfirmation] = [:]
     private(set) var snapshot = AgentControlSnapshot.idle
+    var voiceSession: VoiceSessionSnapshot { sessionTracker.snapshot }
 
     private var accessMode: PadKeyAccessMode {
         PadKeyStore.shared.pipelineSettings.effectiveAccessMode
@@ -339,7 +341,57 @@ final class MacCommandCoordinator {
 
     func refreshPermissionState() {
         snapshot.accessibilityStatus = PermissionHelper.isAccessibilityTrusted ? "Ready" : "Permission needed"
+        applyVoiceSessionToSnapshot()
         publishSnapshot()
+    }
+
+    func noteCaptureStarted(inputSource: PadKeyInputSource, hardwareStatus: PadKeyHardwareStreamStatus) {
+        sessionTracker.reset()
+        let hardwareConfidence = VoiceSessionRuntime.hardwareConfidence(from: hardwareStatus, inputSource: inputSource)
+        recordVoiceEvent(VoiceSessionEvent(
+            type: .audioFrameReceived,
+            confidence: VoiceConfidence(hardware: hardwareConfidence, asr: nil, intent: nil, planRisk: nil),
+            reason: inputSource.statusDetail,
+            metadata: [
+                "inputSource": inputSource.displayName,
+                "sampleRate": "\(hardwareStatus.sampleRate)",
+                "rms": String(format: "%.1f", hardwareStatus.latestRMS),
+                "peak": "\(hardwareStatus.latestPeak)",
+                "battery": hardwareStatus.batteryPercent.map(String.init) ?? "unknown"
+            ]
+        ))
+    }
+
+    func notePartialTranscript(_ transcript: String) {
+        recordVoiceEvent(VoiceSessionEvent(type: .partialTranscript, text: transcript))
+    }
+
+    func noteTranscriptionComplete(rawTranscript: String, processedTranscript: String, result: DictationResult) {
+        let fallback = result.fallbackReason?.isEmpty == false ? result.fallbackReason : nil
+        let asrConfidence = fallback == nil ? 0.82 : 0.56
+        recordVoiceEvent(VoiceSessionEvent(
+            type: .finalTranscript,
+            text: rawTranscript,
+            confidence: VoiceConfidence(hardware: nil, asr: asrConfidence, intent: nil, planRisk: nil),
+            reason: fallback ?? "\(result.engine.displayName) completed",
+            metadata: [
+                "engine": result.engine.displayName,
+                "usedRobustRetry": "\(result.usedRobustRetry)"
+            ]
+        ))
+        recordVoiceEvent(VoiceSessionEvent(type: .normalized, text: processedTranscript, reason: "Cleanup and personal vocabulary applied"))
+    }
+
+    func noteRoutingDecision(_ decision: VoiceRoutingDecision, transcript: String, appName: String?) {
+        recordVoiceEvent(VoiceSessionEvent(
+            type: .intentClassified,
+            text: transcript,
+            intent: decision.sessionIntent,
+            confidence: VoiceConfidence(hardware: nil, asr: nil, intent: decision.intentConfidenceEstimate, planRisk: nil),
+            appName: appName,
+            reason: decision.reason,
+            metadata: decision.sessionFeatures
+        ))
     }
 
     @discardableResult
@@ -355,6 +407,18 @@ final class MacCommandCoordinator {
         execute: @escaping () -> MacCommandResponse
     ) -> Bool {
         let mode = accessMode
+        let risk = VoiceSessionRuntime.risk(scope: scope, command: command, target: target ?? appName)
+        recordVoiceEvent(VoiceSessionEvent(
+            type: .planProposed,
+            text: spokenAction,
+            appName: appName,
+            risk: risk,
+            actionCount: max(1, actions.count),
+            metadata: [
+                "mode": mode.rawValue,
+                "scope": "\(scope)"
+            ]
+        ))
         guard MacActionSafetyPolicy.requiresConfirmation(command: command, target: target ?? appName, mode: mode, scope: scope) else {
             return false
         }
@@ -362,6 +426,14 @@ final class MacCommandCoordinator {
         let confirmation = makeConfirmation { confirmed in
             confirmed(execute())
         }
+        recordVoiceEvent(VoiceSessionEvent(
+            type: .approvalRequired,
+            text: spokenAction,
+            appName: appName,
+            reason: "\(mode.title) requires confirmation for \(risk.title.lowercased()).",
+            risk: risk,
+            confirmationId: confirmation.id
+        ))
         let response = MacCommandResponse(
             ok: true,
             intent: "\(intent)_confirmation",
@@ -399,15 +471,26 @@ final class MacCommandCoordinator {
         snapshot.status = "Working"
         snapshot.lastCommand = transcript
         snapshot.actionResult = "Inspecting the command"
+        beginDirectCommandSessionIfNeeded(transcript)
         publishSnapshot()
 
         let parsed = MacCommandParser.parse(transcript)
+        recordVoiceEvent(VoiceSessionEvent(
+            type: .intentClassified,
+            text: transcript,
+            intent: Self.voiceIntent(for: parsed),
+            confidence: VoiceConfidence(hardware: nil, asr: nil, intent: parsed == .unknown ? 0.46 : 0.86, planRisk: nil),
+            appName: preferredApplication?.localizedName,
+            reason: parsed == .unknown ? "No deterministic parser match; using universal agent fallback" : "Deterministic parser match",
+            metadata: ["parserResult": String(describing: parsed)]
+        ))
         switch parsed {
         case .confirm:
             guard let pending = Array(pendingConfirmations.values).last else {
                 finish(.failure(intent: "confirm", spoken: "There is no pending action to confirm."), command: transcript, completion: completion)
                 return
             }
+            recordVoiceEvent(VoiceSessionEvent(type: .approvalGranted, reason: "Voice confirmation received"))
             pendingConfirmations.removeValue(forKey: pending.id)
             pending.execute { [weak self] response in
                 self?.finish(response, command: transcript, completion: completion)
@@ -599,6 +682,7 @@ final class MacCommandCoordinator {
             finish(.failure(intent: "confirm", spoken: "That confirmation has expired."), command: "Confirm", completion: completion)
             return
         }
+        recordVoiceEvent(VoiceSessionEvent(type: .approvalGranted, reason: "UI confirmation received"))
         pending.execute { [weak self] response in
             self?.finish(response, command: "Confirm", completion: completion)
         }
@@ -616,6 +700,7 @@ final class MacCommandCoordinator {
         do {
             let app = try accessibility.frontmostApp(preferred: application)
             let nodes = try accessibility.getAccessibilityTree(for: application)
+            recordContextSnapshot(app: app, nodes: nodes, reason: "Accessibility inspection")
             let response = success(
                 intent: "inspect_accessibility",
                 spoken: "I found \(nodes.count) accessible controls in \(app.name).",
@@ -741,6 +826,7 @@ final class MacCommandCoordinator {
         do {
             let app = try accessibility.frontmostApp(preferred: application)
             let nodes = try accessibility.getAccessibilityTree(for: application)
+            recordContextSnapshot(app: app, nodes: nodes, reason: "Generic UI action lookup")
             let query: String
             let roles: Set<String>
             switch action {
@@ -847,6 +933,7 @@ final class MacCommandCoordinator {
         do {
             let app = try accessibility.frontmostApp(preferred: application)
             let nodes = try accessibility.getAccessibilityTree(for: application, maximumNodes: 500)
+            recordContextSnapshot(app: app, nodes: nodes, reason: "Computer-control runtime lookup")
             guard !nodes.isEmpty else {
                 finish(.failure(
                     intent: "computer_control_runtime",
@@ -904,6 +991,7 @@ final class MacCommandCoordinator {
         do {
             let app = try accessibility.frontmostApp(preferred: application)
             let nodes = try accessibility.getAccessibilityTree(for: application, maximumNodes: 500)
+            recordContextSnapshot(app: app, nodes: nodes, reason: "Universal agent lookup")
             guard !nodes.isEmpty else {
                 executeLocalConversation(instruction, command: command, application: application, completion: completion)
                 return
@@ -1151,6 +1239,20 @@ final class MacCommandCoordinator {
         completion: @escaping (MacCommandResponse) -> Void,
         confirmed: Bool = false
     ) {
+        if plan.type == "ui_action" {
+            let scope: MacActionApprovalScope = plan.actions.contains { action in
+                ["set_element_value", "select_option"].contains(action.tool)
+            } ? .externalWrite : .externalApp
+            recordVoiceEvent(VoiceSessionEvent(
+                type: .planProposed,
+                text: plan.spoken,
+                appName: app.name,
+                risk: VoiceSessionRuntime.risk(scope: scope, command: command, target: plannedTargetSummary(plan, nodes: nodes)),
+                actionCount: plan.actions.count,
+                metadata: ["plannerType": plan.type]
+            ))
+        }
+
         if plan.type == "clarification" {
             let response = MacCommandResponse(
                 ok: false,
@@ -1332,6 +1434,7 @@ final class MacCommandCoordinator {
         do {
             let app = try accessibility.frontmostApp(preferred: application)
             let nodes = try accessibility.getAccessibilityTree(for: application, maximumNodes: 500)
+            recordContextSnapshot(app: app, nodes: nodes, reason: "Page summarization lookup")
             let pageText = accessibility.readableText(from: nodes)
             guard !pageText.isEmpty else {
                 finish(.failure(intent: "summarize_page", spoken: "I could not find readable page text in \(app.name).", frontmostApp: app.name), command: command, completion: completion)
@@ -1655,6 +1758,134 @@ final class MacCommandCoordinator {
         return String(cleaned.prefix(4_000)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private func beginDirectCommandSessionIfNeeded(_ transcript: String) {
+        let current = sessionTracker.snapshot
+        let shouldReset = current.recentEvents.isEmpty
+            || [.idle, .complete, .failed, .approvalDenied].contains(current.state)
+            || (!current.normalizedTranscript.isEmpty && current.normalizedTranscript != transcript)
+        guard shouldReset else { return }
+
+        sessionTracker.reset()
+        recordVoiceEvent(VoiceSessionEvent(
+            type: .finalTranscript,
+            text: transcript,
+            confidence: VoiceConfidence(hardware: nil, asr: nil, intent: nil, planRisk: nil),
+            reason: "Typed or bridged agent command"
+        ), publish: false)
+        recordVoiceEvent(VoiceSessionEvent(
+            type: .normalized,
+            text: transcript,
+            reason: "Direct command text"
+        ), publish: false)
+        applyVoiceSessionToSnapshot()
+    }
+
+    private func recordContextSnapshot(app: FrontmostAppInfo, nodes: [AccessibilityNode], reason: String) {
+        let snapshot = AppStateSnapshotBuilder.snapshot(app: app, nodes: nodes, maxElements: 14)
+        recordVoiceEvent(VoiceSessionEvent(
+            type: .contextSnapshot,
+            appName: app.name,
+            reason: reason,
+            metadata: [
+                "totalNodes": "\(snapshot.totalNodes)",
+                "focused": snapshot.focusedElement?.name ?? "none",
+                "actionableCount": "\(snapshot.actionableElements.count)"
+            ]
+        ))
+    }
+
+    private func recordVoiceEvent(_ event: VoiceSessionEvent, publish: Bool = true) {
+        sessionTracker.record(event)
+        applyVoiceSessionToSnapshot()
+        if publish {
+            publishSnapshot()
+        }
+    }
+
+    private func applyVoiceSessionToSnapshot() {
+        let voice = sessionTracker.snapshot
+        snapshot.voiceSessionState = voice.state.title
+        snapshot.voiceSessionDetail = voice.detail
+        snapshot.voiceSessionIntent = voice.currentIntent.rawValue
+        snapshot.voiceSessionConfidence = voice.confidence.summary
+        snapshot.voiceSessionRisk = voice.confidence.planRisk?.title ?? "—"
+        snapshot.recentVoiceEvents = Array(voice.recentEvents.suffix(5).map(\.displaySummary))
+    }
+
+    private func updateVoiceSessionForResponse(_ response: MacCommandResponse) {
+        if response.confirmationRequired {
+            return
+        }
+
+        guard response.ok else {
+            recordVoiceEvent(VoiceSessionEvent(
+                type: .sessionFailed,
+                text: response.spoken,
+                appName: response.frontmostApp,
+                reason: response.message ?? response.actionResult ?? response.spoken,
+                failureReason: Self.failureReason(for: response)
+            ), publish: false)
+            return
+        }
+
+        if !response.actions.isEmpty {
+            recordVoiceEvent(VoiceSessionEvent(
+                type: .stepExecuted,
+                text: response.actionResult,
+                appName: response.frontmostApp,
+                reason: response.actionResult,
+                actionCount: response.actions.count,
+                verified: true
+            ), publish: false)
+        }
+        recordVoiceEvent(VoiceSessionEvent(
+            type: .completed,
+            text: response.spoken,
+            appName: response.frontmostApp,
+            reason: response.actionResult
+        ), publish: false)
+    }
+
+    private static func failureReason(for response: MacCommandResponse) -> VoiceFailureReason {
+        if response.permissionRequired?.localizedCaseInsensitiveContains("Accessibility") == true {
+            return .permissionDeniedAccessibility
+        }
+        let combined = [response.intent, response.spoken, response.actionResult, response.message, response.clarification]
+            .compactMap { $0 }
+            .joined(separator: " ")
+            .lowercased()
+        if combined.contains("screen recording") {
+            return .permissionDeniedScreenRecording
+        }
+        if combined.contains("permission") {
+            return .permissionDeniedAccessibility
+        }
+        if combined.contains("no accessible") || combined.contains("context") || combined.contains("frontmost") {
+            return .contextUnavailable
+        }
+        if combined.contains("planner") || combined.contains("plan") || combined.contains("malformed") || combined.contains("unsafe tool") {
+            return .planInvalid
+        }
+        if combined.contains("model") || combined.contains("ollama") {
+            return .localModelUnavailable
+        }
+        if response.clarification != nil || response.options?.isEmpty == false {
+            return .commandMisunderstood
+        }
+        return .unknown
+    }
+
+    private static func voiceIntent(for parsed: ParsedMacCommand) -> VoiceSessionIntent {
+        switch parsed {
+        case .conversation:
+            return .conversation
+        case .unknown:
+            return .unknown
+        default:
+            return .command
+        }
+    }
+
     private func makeConfirmation(
         execute: @escaping (@escaping (MacCommandResponse) -> Void) -> Void
     ) -> PendingConfirmation {
@@ -1669,6 +1900,7 @@ final class MacCommandCoordinator {
         command: String,
         completion: @escaping (MacCommandResponse) -> Void
     ) {
+        updateVoiceSessionForResponse(response)
         snapshot.status = response.confirmationRequired ? "Confirmation needed" : response.ok ? "Complete" : "Needs attention"
         snapshot.frontmostApp = response.frontmostApp ?? "No external app selected"
         snapshot.lastCommand = command.isEmpty ? "No command" : command
@@ -1679,6 +1911,7 @@ final class MacCommandCoordinator {
         snapshot.spokenResponse = response.spoken
         snapshot.clarification = response.clarification ?? ""
         snapshot.confirmationId = response.confirmationId
+        applyVoiceSessionToSnapshot()
         publishSnapshot()
         if !response.spoken.isEmpty {
             speech.stopSpeaking()

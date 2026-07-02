@@ -128,6 +128,12 @@ struct AgentControlSnapshot: Equatable {
     var spokenResponse: String
     var clarification: String
     var confirmationId: String?
+    var voiceSessionState: String
+    var voiceSessionDetail: String
+    var voiceSessionIntent: String
+    var voiceSessionConfidence: String
+    var voiceSessionRisk: String
+    var recentVoiceEvents: [String]
 
     static let idle = AgentControlSnapshot(
         status: "Ready",
@@ -139,7 +145,13 @@ struct AgentControlSnapshot: Equatable {
         actionResult: "Waiting for a command",
         spokenResponse: "—",
         clarification: "",
-        confirmationId: nil
+        confirmationId: nil,
+        voiceSessionState: VoiceSessionState.idle.title,
+        voiceSessionDetail: VoiceSessionSnapshot.idle.detail,
+        voiceSessionIntent: VoiceSessionIntent.unknown.rawValue,
+        voiceSessionConfidence: VoiceConfidence.empty.summary,
+        voiceSessionRisk: "—",
+        recentVoiceEvents: []
     )
 }
 

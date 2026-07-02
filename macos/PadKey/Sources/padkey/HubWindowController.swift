@@ -1770,6 +1770,9 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         statusLine.addArrangedSubview(frontmost)
         stack.addArrangedSubview(statusLine)
 
+        stack.addArrangedSubview(settingsDetailRow("Voice session", "\(state.voiceSessionState) — \(state.voiceSessionDetail)"))
+        stack.addArrangedSubview(settingsDetailRow("Confidence", state.voiceSessionConfidence))
+        stack.addArrangedSubview(settingsDetailRow("Plan risk", state.voiceSessionRisk))
         stack.addArrangedSubview(settingsDetailRow("Last command", state.lastCommand))
         stack.addArrangedSubview(settingsDetailRow("Intent", state.detectedIntent))
         stack.addArrangedSubview(settingsDetailRow("Target", state.selectedTarget))
@@ -1777,6 +1780,9 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         stack.addArrangedSubview(settingsDetailRow("Response", state.spokenResponse))
         if !state.clarification.isEmpty {
             stack.addArrangedSubview(settingsDetailRow("Clarification", state.clarification))
+        }
+        if !state.recentVoiceEvents.isEmpty {
+            stack.addArrangedSubview(settingsDetailRow("Recent events", state.recentVoiceEvents.joined(separator: "  /  ")))
         }
 
         let actions = NSStackView()

@@ -13,6 +13,45 @@ struct VoiceRoutingDecision: Equatable {
     var routesToAgent: Bool {
         destination == .agent
     }
+
+    var sessionIntent: VoiceSessionIntent {
+        guard destination == .agent else { return .dictation }
+        switch parsedCommand {
+        case .conversation:
+            return .conversation
+        case .unknown:
+            return reason.localizedCaseInsensitiveContains("Conversational") ? .conversation : .command
+        default:
+            return .command
+        }
+    }
+
+    var intentConfidenceEstimate: Double {
+        switch reason {
+        case "Recognized agent intent":
+            return 0.88
+        case "PadKey was addressed", "Conversational agent speech":
+            return 0.78
+        case "Prose with focused text target", "Prose with pasteboard-only text context":
+            return 0.82
+        case "No focused text target; using agent fallback", "Short agent-like utterance", "Pasteboard-only target with short instruction":
+            return 0.62
+        case "Dictation fallback":
+            return 0.58
+        case "Command mode is off", "No transcript":
+            return 0.9
+        default:
+            return 0.65
+        }
+    }
+
+    var sessionFeatures: [String: String] {
+        [
+            "destination": destination.rawValue,
+            "reason": reason,
+            "parserResult": String(describing: parsedCommand)
+        ]
+    }
 }
 
 enum VoiceRoutingPolicy {
