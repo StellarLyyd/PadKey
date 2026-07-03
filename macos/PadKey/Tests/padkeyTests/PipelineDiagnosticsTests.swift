@@ -76,6 +76,35 @@ final class PipelineDiagnosticsTests: XCTestCase {
         )
     }
 
+    func testLearnedPhraseMemoryCountsRepeatedUserPhrases() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let first = PadKeyStore.updatedLearnedPhrases(
+            existing: [],
+            text: "Open Safari",
+            now: start
+        )
+        let second = PadKeyStore.updatedLearnedPhrases(
+            existing: first,
+            text: "open safari",
+            now: start.addingTimeInterval(60)
+        )
+
+        XCTAssertEqual(second.first?.phrase, "open safari")
+        XCTAssertEqual(second.first?.count, 2)
+        XCTAssertEqual(second.first?.firstSeenAt, start)
+        XCTAssertEqual(second.first?.lastSeenAt, start.addingTimeInterval(60))
+    }
+
+    func testLearnedPhraseMemoryKeepsUsefulCommandPhrasesButIgnoresTinyGreetings() {
+        let candidates = PadKeyStore.learnedPhraseCandidates(
+            from: "Open two windows of Chrome and put YouTube on the left"
+        )
+        let ignored = PadKeyStore.learnedPhraseCandidates(from: "hello")
+
+        XCTAssertTrue(candidates.contains { $0.localizedCaseInsensitiveContains("Open two windows of Chrome") })
+        XCTAssertTrue(ignored.isEmpty)
+    }
+
     func testLiveCaptionFormatterBatchesReadableChunks() {
         let text = "This is a quiet caption that should be readable by an audience. It should move into another batch when the sentence finishes."
         let batches = LiveCaptionFormatter.batches(from: text, wordsPerBatch: 10, maxBatches: 4)

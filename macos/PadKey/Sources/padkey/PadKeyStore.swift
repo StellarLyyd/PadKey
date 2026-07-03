@@ -95,6 +95,11 @@ final class PadKeyStore {
         snapshot.history = Array(snapshot.history.prefix(250))
         snapshot.totalWords += wordCount
         snapshot.sessions += 1
+        snapshot.learnedPhrases = Self.updatedLearnedPhrases(
+            existing: learnedPhrases,
+            text: text,
+            now: record.createdAt
+        )
         save()
         return record
     }
@@ -443,9 +448,22 @@ final class PadKeyStore {
             parts.append("Recent phrasing examples: \(sampleText.joined(separator: " | "))")
         }
 
+        let repeatedPhrases = learnedPhrases
+            .filter { $0.count >= 2 }
+            .prefix(12)
+            .map { "\($0.phrase) (\($0.count)x)" }
+
+        if !repeatedPhrases.isEmpty {
+            parts.append("Common user phrases: \(repeatedPhrases.joined(separator: ", ")).")
+        }
+
         let prompt = parts.joined(separator: " ")
         guard prompt.count > 900 else { return prompt }
         return "\(prompt.prefix(900))"
+    }
+
+    var learnedPhrases: [LearnedPhrase] {
+        snapshot.learnedPhrases ?? []
     }
 
     var maskedGeminiAPIKey: String {
@@ -482,6 +500,96 @@ final class PadKeyStore {
             .count
     }
 
+    static func updatedLearnedPhrases(existing: [LearnedPhrase], text: String, now: Date) -> [LearnedPhrase] {
+        let candidates = learnedPhraseCandidates(from: text)
+        guard !candidates.isEmpty else { return existing }
+
+        var entries = existing
+        for phrase in candidates {
+            let normalized = normalizedLearnedPhrase(phrase)
+            guard !normalized.isEmpty else { continue }
+            if let index = entries.firstIndex(where: { normalizedLearnedPhrase($0.phrase) == normalized }) {
+                entries[index].phrase = phrase
+                entries[index].count += 1
+                entries[index].lastSeenAt = now
+            } else {
+                entries.append(LearnedPhrase(
+                    id: UUID(),
+                    phrase: phrase,
+                    count: 1,
+                    firstSeenAt: now,
+                    lastSeenAt: now
+                ))
+            }
+        }
+
+        return entries
+            .sorted {
+                if $0.count == $1.count { return $0.lastSeenAt > $1.lastSeenAt }
+                return $0.count > $1.count
+            }
+            .prefix(80)
+            .map { $0 }
+    }
+
+    static func learnedPhraseCandidates(from text: String) -> [String] {
+        let stopPhrases: Set<String> = [
+            "yes", "no", "okay", "ok", "thank you", "thanks", "hello", "hi", "hey",
+            "listening", "no speech detected"
+        ]
+        let commandStarts = [
+            "open", "launch", "bring up", "switch to", "make", "create", "start", "add",
+            "new", "search", "look up", "go to", "split", "put", "type", "write",
+            "click", "tap", "press", "show", "summarize", "curate", "read back"
+        ]
+
+        let pieces = text
+            .components(separatedBy: CharacterSet(charactersIn: ".!?\n"))
+            .map(cleanLearnedPhrase)
+            .filter { !$0.isEmpty }
+
+        var candidates: [String] = []
+        var seen = Set<String>()
+
+        for piece in pieces {
+            let normalized = normalizedLearnedPhrase(piece)
+            let words = normalized.split(separator: " ")
+            guard words.count >= 2, words.count <= 14, piece.count <= 140, !stopPhrases.contains(normalized) else {
+                continue
+            }
+
+            let isCommandLike = commandStarts.contains { normalized == $0 || normalized.hasPrefix("\($0) ") }
+            let phrase: String
+            if words.count <= 10 || isCommandLike {
+                phrase = words.count <= 10 ? piece : String(piece.split(separator: " ").prefix(10).joined(separator: " "))
+            } else {
+                phrase = String(piece.split(separator: " ").prefix(8).joined(separator: " "))
+            }
+
+            let phraseKey = normalizedLearnedPhrase(phrase)
+            guard !phraseKey.isEmpty, !seen.contains(phraseKey) else { continue }
+            seen.insert(phraseKey)
+            candidates.append(phrase)
+            if candidates.count == 4 { break }
+        }
+
+        return candidates
+    }
+
+    private static func cleanLearnedPhrase(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+    }
+
+    private static func normalizedLearnedPhrase(_ text: String) -> String {
+        cleanLearnedPhrase(text)
+            .lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9\s]+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private static func redactedGeminiError(_ message: String) -> String {
         let redacted = message.replacingOccurrences(
             of: #"AIza[0-9A-Za-z_\-]+"#,
@@ -509,6 +617,7 @@ struct PadKeySnapshot: Codable {
     var geminiKeyDetails: GeminiKeyDetails?
     var geminiUsage: GeminiUsage
     var selectedInputSource: PadKeyInputSource?
+    var learnedPhrases: [LearnedPhrase]?
 
     static func defaults() -> PadKeySnapshot {
         PadKeySnapshot(
@@ -539,7 +648,8 @@ struct PadKeySnapshot: Codable {
             geminiKeyStored: false,
             geminiKeyDetails: nil,
             geminiUsage: GeminiUsage(totalRequests: 0, estimatedInputTokens: 0, estimatedOutputTokens: 0, lastUsedAt: nil, lastError: nil),
-            selectedInputSource: .defaultHardware
+            selectedInputSource: .defaultHardware,
+            learnedPhrases: []
         )
     }
 
@@ -553,6 +663,7 @@ struct PadKeySnapshot: Codable {
         if copy.voiceSyncSamples == nil { copy.voiceSyncSamples = [] }
         if copy.pipelineSettings == nil { copy.pipelineSettings = .defaults }
         if copy.selectedInputSource == nil { copy.selectedInputSource = .defaultHardware }
+        if copy.learnedPhrases == nil { copy.learnedPhrases = [] }
         copy.pipelineSettings = copy.pipelineSettings?.normalized()
         if copy.geminiKeyStored == nil { copy.geminiKeyStored = !copy.geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if let details = copy.geminiKeyDetails {
@@ -649,6 +760,14 @@ struct VoiceSyncSample: Codable, Identifiable {
     let transcript: String
     let wordCount: Int
     let duration: TimeInterval
+}
+
+struct LearnedPhrase: Codable, Identifiable, Equatable {
+    let id: UUID
+    var phrase: String
+    var count: Int
+    let firstSeenAt: Date
+    var lastSeenAt: Date
 }
 
 enum PadKeyAccessMode: String, Codable, CaseIterable {

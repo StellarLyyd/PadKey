@@ -1642,20 +1642,20 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         detail.textColor = PadKeyTheme.secondaryInk
         detail.maximumNumberOfLines = 3
 
-        let rows = NSStackView()
-        rows.orientation = .vertical
-        rows.spacing = 8
-        rows.addArrangedSubview(settingsDetailRow("Transcription", "\(store.pipelineSettings.effectiveRecognitionEngine.displayName); \(syncDictationController.liveTranscriptionStatus)"))
-        rows.addArrangedSubview(settingsDetailRow("Cleanup", "Spoken punctuation, filler-word handling, sentence casing, personal dictionary, snippets."))
-        rows.addArrangedSubview(settingsDetailRow("Conversation", "Local Ollama chat for explain, tell me about, chat about, and PadKey-prefixed questions."))
-        rows.addArrangedSubview(settingsDetailRow("App state", "Compact /app-state snapshot with @e refs, focused control, role counts, and readable preview."))
-        rows.addArrangedSubview(settingsDetailRow("Approval", "\(store.pipelineSettings.effectiveAccessMode.title): \(store.pipelineSettings.effectiveAccessMode.detail)"))
-        rows.addArrangedSubview(settingsDetailRow("Diagrams", "Voice requests create Mermaid diagram notes through the local model and Apple Notes."))
-        rows.addArrangedSubview(settingsDetailRow("Voice feedback", "macOS NSSpeechSynthesizer speaks command results and local answers. Cloud voice APIs are not required."))
+        let rows = settingsDetailRows([
+            ("Transcription", "\(store.pipelineSettings.effectiveRecognitionEngine.displayName); \(syncDictationController.liveTranscriptionStatus)"),
+            ("Cleanup", "Spoken punctuation, filler-word handling, sentence casing, personal dictionary, snippets, and phrase memory."),
+            ("Phrase memory", learnedPhraseMemorySummary()),
+            ("Conversation", "Local Ollama chat for explain, tell me about, chat about, and PadKey-prefixed questions."),
+            ("App state", "Compact /app-state snapshot with @e refs, focused control, role counts, and readable preview."),
+            ("Approval", "\(store.pipelineSettings.effectiveAccessMode.title): \(store.pipelineSettings.effectiveAccessMode.detail)"),
+            ("Diagrams", "Voice requests create Mermaid diagram notes through the local model and Apple Notes."),
+            ("Voice feedback", "macOS NSSpeechSynthesizer speaks command results and local answers. Cloud voice APIs are not required.")
+        ], width: 724)
 
         let stack = NSStackView()
         stack.orientation = .vertical
-        stack.alignment = .leading
+        stack.alignment = .width
         stack.spacing = 12
         stack.addArrangedSubview(title)
         stack.addArrangedSubview(detail)
@@ -1695,17 +1695,16 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         detail.textColor = PadKeyTheme.secondaryInk
         detail.maximumNumberOfLines = 3
 
-        let rows = NSStackView()
-        rows.orientation = .vertical
-        rows.spacing = 8
-        rows.addArrangedSubview(settingsDetailRow("Machine", "\(runtime.chip); \(runtime.memoryGB.map { "\($0) GB" } ?? "memory unknown"); \(runtime.osVersion)"))
-        rows.addArrangedSubview(settingsDetailRow("Brain", runtime.recommendedBrain))
-        rows.addArrangedSubview(settingsDetailRow("MLX", runtime.mlx.detail))
-        rows.addArrangedSubview(settingsDetailRow("Ollama", ollamaRuntimeSummary(runtime.ollama)))
-        rows.addArrangedSubview(settingsDetailRow("Vision", runtime.visualPerception.detail))
-        rows.addArrangedSubview(settingsDetailRow("Bridge", runtime.bridge.detail))
-        rows.addArrangedSubview(settingsDetailRow("Daemon", "\(runtime.daemon.detail) \(runtime.daemon.loopSummary)"))
-        rows.addArrangedSubview(settingsDetailRow("Gaps", runtime.gaps.isEmpty ? "No runtime blockers detected." : runtime.gaps.joined(separator: " ")))
+        let rows = settingsDetailRows([
+            ("Machine", "\(runtime.chip); \(runtime.memoryGB.map { "\($0) GB" } ?? "memory unknown"); \(runtime.osVersion)"),
+            ("Brain", runtime.recommendedBrain),
+            ("MLX", runtime.mlx.detail),
+            ("Ollama", ollamaRuntimeSummary(runtime.ollama)),
+            ("Vision", runtime.visualPerception.detail),
+            ("Bridge", runtime.bridge.detail),
+            ("Daemon", "\(runtime.daemon.detail) \(runtime.daemon.loopSummary)"),
+            ("Gaps", runtime.gaps.isEmpty ? "No runtime blockers detected." : runtime.gaps.joined(separator: " "))
+        ])
 
         let permissionButton = primaryButton("Enable Screen Recording", action: #selector(requestAgentScreenRecording), inverted: true)
         permissionButton.isHidden = runtime.visualPerception.screenRecordingGranted
@@ -1738,6 +1737,21 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         let modelNames = status.models.prefix(3).map(\.name).joined(separator: ", ")
         if modelNames.isEmpty { return status.detail }
         return "\(status.detail) Models: \(modelNames)."
+    }
+
+    private func learnedPhraseMemorySummary() -> String {
+        let learned = store.learnedPhrases
+        guard !learned.isEmpty else {
+            return "Learning from cleaned local transcripts; repeated short phrases appear here for weak-voice shortcuts."
+        }
+        let repeated = learned
+            .filter { $0.count >= 2 }
+            .prefix(3)
+            .map { "\($0.phrase) (\($0.count)x)" }
+        if repeated.isEmpty {
+            return "\(learned.count) phrase candidate\(learned.count == 1 ? "" : "s") observed locally; repeats become shortcuts."
+        }
+        return "\(learned.count) learned phrase\(learned.count == 1 ? "" : "s"); strongest: \(repeated.joined(separator: ", "))."
     }
 
     private func agentActionStatus() -> NSView {
@@ -1862,7 +1876,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
 
         let stack = NSStackView()
         stack.orientation = .vertical
-        stack.alignment = .leading
+        stack.alignment = .width
         stack.spacing = 12
         stack.addArrangedSubview(detail)
         stack.addArrangedSubview(rowOne)
@@ -3300,6 +3314,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
 
         let stack = NSStackView()
         stack.orientation = .vertical
+        stack.alignment = .leading
         stack.spacing = 12
         rows.forEach { stack.addArrangedSubview(settingsDetailRow($0.0, $0.1)) }
 
@@ -3432,26 +3447,67 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     }
 
     private func settingsDetailRow(_ label: String, _ value: String) -> NSView {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .firstBaseline
-        row.spacing = 10
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
 
         let labelView = NSTextField(labelWithString: label)
         labelView.font = .systemFont(ofSize: 12, weight: .semibold)
         labelView.textColor = PadKeyTheme.secondaryInk
+        labelView.alignment = .right
         labelView.translatesAutoresizingMaskIntoConstraints = false
-        labelView.widthAnchor.constraint(equalToConstant: 108).isActive = true
+        labelView.widthAnchor.constraint(equalToConstant: 132).isActive = true
+        labelView.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         let valueView = NSTextField(wrappingLabelWithString: value)
-        valueView.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        valueView.font = .systemFont(ofSize: 12, weight: .regular)
         valueView.textColor = PadKeyTheme.ink
         valueView.maximumNumberOfLines = 3
         valueView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        valueView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        valueView.translatesAutoresizingMaskIntoConstraints = false
 
-        row.addArrangedSubview(labelView)
-        row.addArrangedSubview(valueView)
+        row.addSubview(labelView)
+        row.addSubview(valueView)
+
+        NSLayoutConstraint.activate([
+            labelView.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            labelView.topAnchor.constraint(equalTo: row.topAnchor, constant: 1),
+            valueView.leadingAnchor.constraint(equalTo: labelView.trailingAnchor, constant: 14),
+            valueView.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            valueView.topAnchor.constraint(equalTo: row.topAnchor),
+            valueView.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            labelView.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor)
+        ])
+
         return row
+    }
+
+    private func settingsDetailRows(_ entries: [(String, String)], width: CGFloat? = nil, spacing: CGFloat = 8) -> NSView {
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        if let width {
+            container.widthAnchor.constraint(equalToConstant: width).isActive = true
+        }
+
+        var previous: NSView?
+        for entry in entries {
+            let row = settingsDetailRow(entry.0, entry.1)
+            container.addSubview(row)
+            row.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                row.topAnchor.constraint(equalTo: previous?.bottomAnchor ?? container.topAnchor, constant: previous == nil ? 0 : spacing)
+            ])
+            previous = row
+        }
+
+        if let previous {
+            previous.bottomAnchor.constraint(equalTo: container.bottomAnchor).isActive = true
+        } else {
+            container.heightAnchor.constraint(equalToConstant: 0).isActive = true
+        }
+        return container
     }
 
     private func scratchpadWorkspace() -> NSView {
