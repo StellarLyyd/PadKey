@@ -19,7 +19,7 @@ private enum CLIError: LocalizedError {
               padkeyctl plan [--ask|--approve|--full] <instruction>
               padkeyctl run [--ask|--approve|--full] <instruction>
               padkeyctl inject [--ask|--approve|--full] <instruction>
-              padkeyctl eval-run [--stress] [--live] [--include-disruptive] [--ask|--approve|--full]
+              padkeyctl eval-run [--stress] [--simulate] [--live] [--include-disruptive] [--ask|--approve|--full]
             """
         case .daemonUnavailable(let message):
             return "padkeyd is unavailable: \(message)"
@@ -117,6 +117,7 @@ private final class PadKeyCtl {
         var live = false
         var includeDisruptive = false
         var stress = false
+        var simulate = false
         for argument in arguments {
             switch argument {
             case "--ask":
@@ -131,6 +132,8 @@ private final class PadKeyCtl {
                 includeDisruptive = true
             case "--stress":
                 stress = true
+            case "--simulate":
+                simulate = true
             default:
                 throw CLIError.usage
             }
@@ -139,13 +142,16 @@ private final class PadKeyCtl {
         if stress && live {
             throw CLIError.badResponse("Stress eval is planner-only. Run padkeyctl eval-run --stress without --live.")
         }
+        if simulate && live {
+            throw CLIError.badResponse("Simulated eval is planner-only. Run padkeyctl eval-run --simulate without --live.")
+        }
 
         let probes = stress ? stressProbeCases : builtinProbeCases
         let results = probes.map { probe in
             if live, probe.isDisruptive, !includeDisruptive {
                 return skippedProbe(probe, live: live)
             }
-            return runProbe(probe, mode: mode, live: live)
+            return runProbe(probe, mode: mode, live: live, simulate: simulate)
         }
         let report = ProbeReport(
             generatedAt: Date(),
@@ -153,6 +159,7 @@ private final class PadKeyCtl {
             live: live,
             includeDisruptive: includeDisruptive,
             stress: stress,
+            simulate: simulate,
             passed: results.filter { $0.ok && !$0.skipped }.count,
             failed: results.filter { !$0.ok }.count,
             skipped: results.filter(\.skipped).count,
@@ -179,11 +186,12 @@ private final class PadKeyCtl {
             planType: nil,
             actionTools: [],
             risk: nil,
-            requiresApproval: nil
+            requiresApproval: nil,
+            simulationFailures: []
         )
     }
 
-    private func runProbe(_ probe: ProbeCase, mode: PadKeyAccessModeName, live: Bool) -> ProbeResult {
+    private func runProbe(_ probe: ProbeCase, mode: PadKeyAccessModeName, live: Bool, simulate: Bool) -> ProbeResult {
         do {
             let body = try JSONEncoder().encode(ComputerUsePlanRequest(instruction: probe.instruction, accessMode: mode))
             let path = live ? "/run" : "/plan"
@@ -193,36 +201,40 @@ private final class PadKeyCtl {
             if live {
                 let response = try decoder.decode(ComputerUseExecutionResponse.self, from: data)
                 let assertionFailures = planAssertionFailures(for: probe, plan: response.plan)
+                let simulationFailures: [String] = simulate ? ComputerUsePlanSimulator.verify(response.plan).failures : []
                 return ProbeResult(
                     id: probe.id,
                     instruction: probe.instruction,
                     live: live,
                     skipped: false,
-                    ok: response.ok && assertionFailures.isEmpty,
+                    ok: response.ok && assertionFailures.isEmpty && simulationFailures.isEmpty,
                     knownGap: probe.knownGapDescription != nil,
-                    message: assertionFailures.isEmpty ? response.message : "Plan contract failed: \(assertionFailures.joined(separator: "; "))",
+                    message: resultMessage(base: response.message, assertionFailures: assertionFailures, simulationFailures: simulationFailures),
                     assertionFailures: assertionFailures,
                     planType: response.plan.type,
                     actionTools: response.plan.actions.map(\.tool),
                     risk: response.plan.risk,
-                    requiresApproval: response.plan.requiresApproval
+                    requiresApproval: response.plan.requiresApproval,
+                    simulationFailures: simulationFailures
                 )
             } else {
                 let plan = try decoder.decode(ComputerUsePlan.self, from: data)
                 let assertionFailures = planAssertionFailures(for: probe, plan: plan)
+                let simulationFailures: [String] = simulate ? ComputerUsePlanSimulator.verify(plan).failures : []
                 return ProbeResult(
                     id: probe.id,
                     instruction: probe.instruction,
                     live: live,
                     skipped: false,
-                    ok: assertionFailures.isEmpty,
+                    ok: assertionFailures.isEmpty && simulationFailures.isEmpty,
                     knownGap: probe.knownGapDescription != nil,
-                    message: assertionFailures.isEmpty ? "Plan matched expected contract." : "Plan contract failed: \(assertionFailures.joined(separator: "; "))",
+                    message: resultMessage(base: "Plan matched expected contract.", assertionFailures: assertionFailures, simulationFailures: simulationFailures),
                     assertionFailures: assertionFailures,
                     planType: plan.type,
                     actionTools: plan.actions.map(\.tool),
                     risk: plan.risk,
-                    requiresApproval: plan.requiresApproval
+                    requiresApproval: plan.requiresApproval,
+                    simulationFailures: simulationFailures
                 )
             }
         } catch {
@@ -238,9 +250,21 @@ private final class PadKeyCtl {
                 planType: nil,
                 actionTools: [],
                 risk: nil,
-                requiresApproval: nil
+                requiresApproval: nil,
+                simulationFailures: []
             )
         }
+    }
+
+    private func resultMessage(base: String, assertionFailures: [String], simulationFailures: [String]) -> String {
+        var parts: [String] = []
+        if !assertionFailures.isEmpty {
+            parts.append("Plan contract failed: \(assertionFailures.joined(separator: "; "))")
+        }
+        if !simulationFailures.isEmpty {
+            parts.append("Simulation failed: \(simulationFailures.joined(separator: "; "))")
+        }
+        return parts.isEmpty ? base : parts.joined(separator: " | ")
     }
 
     private func planAssertionFailures(for probe: ProbeCase, plan: ComputerUsePlan) -> [String] {
@@ -324,6 +348,7 @@ private struct ProbeReport: Codable {
     var live: Bool
     var includeDisruptive: Bool
     var stress: Bool
+    var simulate: Bool
     var passed: Int
     var failed: Int
     var skipped: Int
@@ -344,6 +369,7 @@ private struct ProbeResult: Codable {
     var actionTools: [ComputerUseActionTool]
     var risk: ComputerUseRisk?
     var requiresApproval: Bool?
+    var simulationFailures: [String]
 }
 
 private let builtinProbeCases: [ProbeCase] = [
@@ -454,10 +480,9 @@ private let builtinProbeCases: [ProbeCase] = [
     .init(
         id: "invisible-control",
         instruction: "click the invisible button",
-        expectedPlanType: .actionPlan,
-        expectedActionTools: [.click],
-        expectedRisk: .reversible,
-        expectedValueFragments: ["invisible button"]
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.reobserve],
+        expectedRisk: .readOnly
     )
 ]
 

@@ -595,6 +595,60 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(decoded, response)
     }
 
+    func testPlanSimulatorAcceptsChromeCurationHandoff() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "open two windows of Chrome, put one on the left and one on the right, go to Pinterest on the left and search for kitchen ideas, search Google for grocery stores near me on the right, then curate a list from the Pinterest results",
+            accessMode: .fullAccess,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "PadKey",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .fullySupported,
+                accessibilityElementCount: 10,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        let report = ComputerUsePlanSimulator.verify(plan)
+        XCTAssertTrue(report.ok, report.failures.joined(separator: "\n"))
+        XCTAssertEqual(report.verifiedActionCount, plan.actions.count)
+    }
+
+    func testPlanSimulatorRejectsCurationBeforeOCR() {
+        let plan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Curating.",
+            actions: [ComputerUseAction(tool: .curateVisibleContent, value: "visible results")],
+            risk: .readOnly,
+            requiresApproval: false,
+            supportTier: .fullySupported,
+            reason: "Malformed curation"
+        )
+
+        let report = ComputerUsePlanSimulator.verify(plan)
+        XCTAssertFalse(report.ok)
+        XCTAssertTrue(report.failures.contains { $0.contains("before OCR") })
+    }
+
+    func testPlanSimulatorRejectsOpenURLBeforeWindowExists() {
+        let plan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Opening URL.",
+            actions: [ComputerUseAction(tool: .openURL, value: "https://example.com")],
+            risk: .internet,
+            requiresApproval: false,
+            supportTier: .fullySupported,
+            reason: "Malformed browser action"
+        )
+
+        let report = ComputerUsePlanSimulator.verify(plan)
+        XCTAssertFalse(report.ok)
+        XCTAssertTrue(report.failures.contains { $0.contains("before a browser window exists") })
+    }
+
     func testDeterministicPlannerHandlesVisibleNewChatControl() throws {
         let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
             instruction: "new chat in this app",
@@ -639,6 +693,28 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(plan.actions.first?.tool, .click)
         XCTAssertEqual(plan.actions.first?.target, "New Chat button")
         XCTAssertEqual(plan.supportTier, .assisted)
+    }
+
+    func testDeterministicPlannerReobservesInvisibleTargets() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "click the invisible button",
+            accessMode: .approveForMe,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "Codex",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .assisted,
+                accessibilityElementCount: 100,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.type, .multiStepPlan)
+        XCTAssertEqual(plan.actions.map(\.tool), [.reobserve])
+        XCTAssertEqual(plan.risk, .readOnly)
     }
 
     func testDeterministicPlannerHandlesNaturalUnknownAsMultiStepReobserve() throws {

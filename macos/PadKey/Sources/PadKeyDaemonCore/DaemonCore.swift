@@ -455,6 +455,18 @@ public struct ComputerUseExecutionResponse: Codable, Equatable {
     }
 }
 
+public struct ComputerUseSimulationReport: Codable, Equatable {
+    public var ok: Bool
+    public var verifiedActionCount: Int
+    public var failures: [String]
+
+    public init(ok: Bool, verifiedActionCount: Int, failures: [String]) {
+        self.ok = ok
+        self.verifiedActionCount = verifiedActionCount
+        self.failures = failures
+    }
+}
+
 public enum ComputerUsePlanValidationError: LocalizedError, Equatable {
     case emptyInstruction
     case tooManyActions
@@ -507,7 +519,8 @@ public enum ProductionSafetyPolicy {
         if actions.contains(where: { [.setValue, .selectOption, .typeText].contains($0.tool) }) {
             return .externalWrite
         }
-        if actions.contains(where: { [.screenshot, .ocrQuery, .curateVisibleContent].contains($0.tool) }) {
+        let readOnlyInspectionTools: Set<ComputerUseActionTool> = [.wait, .reobserve, .screenshot, .ocrQuery, .curateVisibleContent]
+        if !actions.isEmpty && actions.allSatisfy({ readOnlyInspectionTools.contains($0.tool) }) {
             return .readOnly
         }
         return actions.isEmpty ? .readOnly : .reversible
@@ -572,6 +585,116 @@ public enum ProductionSafetyPolicy {
                 break
             }
         }
+    }
+}
+
+public enum ComputerUsePlanSimulator {
+    public static func verify(_ plan: ComputerUsePlan) -> ComputerUseSimulationReport {
+        var failures: [String] = []
+        do {
+            try ProductionSafetyPolicy.validate(plan)
+        } catch {
+            failures.append("Plan validation failed: \(error.localizedDescription)")
+        }
+
+        if plan.type == .answer || plan.type == .clarification || plan.type == .unsupported {
+            if !plan.actions.isEmpty {
+                failures.append("\(plan.type.rawValue) plans must not include executable actions.")
+            }
+            return ComputerUseSimulationReport(
+                ok: failures.isEmpty,
+                verifiedActionCount: failures.isEmpty ? plan.actions.count : 0,
+                failures: failures
+            )
+        }
+
+        var frontmostApp: String?
+        var activeWindow: Int?
+        var windowPlacements: [Int: String] = [:]
+        var screenshotReady = false
+        var ocrReady = false
+
+        for (index, action) in plan.actions.enumerated() {
+            let label = "action \(index + 1) \(action.tool.rawValue)"
+            switch action.tool {
+            case .openApp, .switchApp:
+                frontmostApp = action.value?.lowercased()
+                activeWindow = nil
+                screenshotReady = false
+                ocrReady = false
+            case .newWindow:
+                if let app = action.value?.lowercased(), !app.isEmpty {
+                    frontmostApp = app
+                }
+                guard frontmostApp != nil else {
+                    failures.append("\(label) has no active app to create a window in.")
+                    continue
+                }
+                let nextWindow = (windowPlacements.keys.max() ?? 0) + 1
+                activeWindow = nextWindow
+                screenshotReady = false
+                ocrReady = false
+            case .tileWindow:
+                guard let activeWindow else {
+                    failures.append("\(label) tries to tile before a window exists.")
+                    continue
+                }
+                guard ["lefthalf", "righthalf", "full"].contains(normalized(action.value)) else {
+                    failures.append("\(label) has unsupported placement '\(action.value ?? "")'.")
+                    continue
+                }
+                windowPlacements[activeWindow] = normalized(action.value)
+            case .openURL:
+                guard let activeWindow else {
+                    failures.append("\(label) tries to open a URL before a browser window exists.")
+                    continue
+                }
+                let app = frontmostApp ?? ""
+                if !(app.contains("chrome") || app.contains("safari")) {
+                    failures.append("\(label) tries to open a URL while \(frontmostApp ?? "no app") is active.")
+                }
+                if windowPlacements[activeWindow] == nil {
+                    failures.append("\(label) opens a URL before the active window is placed.")
+                }
+                screenshotReady = false
+                ocrReady = false
+            case .screenshot:
+                screenshotReady = true
+                ocrReady = false
+            case .ocrQuery:
+                if !screenshotReady {
+                    failures.append("\(label) runs OCR before a screenshot action.")
+                }
+                ocrReady = true
+            case .curateVisibleContent:
+                if !ocrReady {
+                    failures.append("\(label) curates visible content before OCR is available.")
+                }
+            case .shortcut:
+                if normalized(action.key) == "commandn", let app = frontmostApp, !app.contains("notes") {
+                    failures.append("\(label) creates a new document while \(app) is active instead of Notes.")
+                }
+            case .click, .focus, .setValue, .selectOption:
+                let target = action.target?.lowercased() ?? ""
+                if target.contains("invisible") || target.contains("hidden") {
+                    failures.append("\(label) targets content described as not visible instead of re-observing.")
+                }
+            case .typeText, .keyPress, .scroll, .wait, .reobserve:
+                break
+            }
+        }
+
+        return ComputerUseSimulationReport(
+            ok: failures.isEmpty,
+            verifiedActionCount: failures.isEmpty ? plan.actions.count : 0,
+            failures: failures
+        )
+    }
+
+    private static func normalized(_ value: String?) -> String {
+        (value ?? "")
+            .lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "", options: .regularExpression)
     }
 }
 
@@ -689,6 +812,11 @@ public enum DeterministicPlanningGateway {
             type = .actionPlan
             spoken = "I will inspect the current screen."
             reason = "Read-only screen query"
+        } else if isExplicitPressCommand(lowerCommand), containsUnverifiableVisibleTarget(lowerCommand) {
+            actions = [ComputerUseAction(tool: .reobserve)]
+            type = .multiStepPlan
+            spoken = "I need to inspect the current screen before I can click that."
+            reason = "Visible target is described as hidden or unverifiable"
         } else if isExplicitPressCommand(lowerCommand) {
             let target = command.replacingOccurrences(of: #"^(click|press|tap|hit)\s+(the\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
             actions = [ComputerUseAction(tool: .click, target: target)]
@@ -764,6 +892,14 @@ public enum DeterministicPlanningGateway {
             || lower.hasPrefix("press ")
             || lower.hasPrefix("tap ")
             || lower.hasPrefix("hit ")
+    }
+
+    private static func containsUnverifiableVisibleTarget(_ lower: String) -> Bool {
+        lower.contains("invisible")
+            || lower.contains("hidden")
+            || lower.contains("not visible")
+            || lower.contains("can't see")
+            || lower.contains("cannot see")
     }
 
     private static func normalizedSpokenCommand(_ lower: String) -> String {
