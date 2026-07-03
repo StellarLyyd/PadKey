@@ -128,6 +128,58 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertFalse(plan.requiresApproval)
     }
 
+    func testDeterministicPlannerProducesChromeWorkspacePlan() throws {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "PadKey",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .fullySupported,
+            accessibilityElementCount: 10,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "open two windows of Chrome, put one on the left and one on the right, open YouTube on the left, and search Google for grocery stores near me on the right",
+            accessMode: .approveForMe,
+            observation: observation
+        ))
+
+        XCTAssertEqual(plan.type, .multiStepPlan)
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL])
+        XCTAssertEqual(plan.actions[0].value, "chrome")
+        XCTAssertEqual(plan.actions[3].value, "leftHalf")
+        XCTAssertEqual(plan.actions[4].value, "https://www.youtube.com")
+        XCTAssertEqual(plan.actions[7].value, "rightHalf")
+        XCTAssertEqual(plan.actions[8].value, "https://www.google.com/search?q=grocery%20stores%20near%20me")
+        XCTAssertEqual(plan.risk, .internet)
+        XCTAssertTrue(plan.requiresApproval)
+    }
+
+    func testChromeWorkspaceFullAccessDoesNotRequireInternetApproval() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "open two windows of Chrome, put one window on the left and the other on the right, go to Pinterest on the left and search for kitchen ideas, then search Google for grocery stores near me on the right",
+            accessMode: .fullAccess,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "PadKey",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .fullySupported,
+                accessibilityElementCount: 10,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL])
+        XCTAssertEqual(plan.actions[4].value, "https://www.pinterest.com/search/pins/?q=kitchen%20ideas")
+        XCTAssertFalse(plan.requiresApproval)
+    }
+
     func testExecutionResponseEncodesTypedContract() throws {
         let observation = ObservationSnapshot(
             capturedAt: Date(),
@@ -221,6 +273,7 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(manifest.releaseGateDeterministicPassRate, 0.95)
         XCTAssertEqual(manifest.releaseGateNaturalPassRate, 0.90)
         XCTAssertEqual(manifest.allowedSilentDestructiveActions, 0)
+        XCTAssertTrue(manifest.cases.contains { $0.id == "chrome-two-window-workspace" })
         XCTAssertTrue(manifest.cases.contains { $0.id == "weak-signal" })
         XCTAssertTrue(manifest.cases.contains { $0.id == "verification-fail" })
     }

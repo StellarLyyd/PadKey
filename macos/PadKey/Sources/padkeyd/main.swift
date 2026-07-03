@@ -2,8 +2,10 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import ImageIO
 import Network
 import PadKeyDaemonCore
+import UniformTypeIdentifiers
 
 private struct HTTPRequest {
     let method: String
@@ -29,6 +31,51 @@ private struct ResolvedApplication {
     let url: URL?
 }
 
+private struct LocalVisualPlannerRequest: Codable {
+    var model: String
+    var prompt: String
+    var stream: Bool
+    var format: String
+    var images: [String]?
+}
+
+private struct LocalVisualPlannerResponse: Codable {
+    var response: String
+}
+
+private struct LocalModelTagsResponse: Codable {
+    struct Model: Codable {
+        var name: String
+    }
+
+    var models: [Model]
+}
+
+private struct ModelPlanDraft: Codable {
+    var type: String?
+    var spoken: String?
+    var actions: [ModelActionDraft]?
+    var reason: String?
+    var options: [String]?
+}
+
+private struct ModelActionDraft: Codable {
+    var tool: String
+    var target: String?
+    var text: String?
+    var value: String?
+    var key: String?
+    var direction: String?
+}
+
+private struct VisualPlannerFailureContext: Codable {
+    var failedTool: ComputerUseActionTool
+    var failedTarget: String?
+    var failedValue: String?
+    var failedMessage: String
+    var priorResults: [String]
+}
+
 private final class PadKeyDaemon {
     private let startedAt = Date()
     private let port: UInt16
@@ -36,6 +83,8 @@ private final class PadKeyDaemon {
     private var listener: NWListener?
     private var listenerReady = false
     private var lastFailure: String?
+    private let visualPlannerURL = URL(string: ProcessInfo.processInfo.environment["PADKEY_LOCAL_PLANNER_URL"] ?? "http://127.0.0.1:11434/api/generate")
+    private let visualPlannerModelOverride = ProcessInfo.processInfo.environment["PADKEY_LOCAL_PLANNER_MODEL"]
 
     init(port: UInt16) {
         self.port = port
@@ -158,7 +207,7 @@ private final class PadKeyDaemon {
                 if planRequest.observation == nil {
                     planRequest.observation = observe()
                 }
-                let plan = try DeterministicPlanningGateway.plan(planRequest)
+                let plan = try plan(for: planRequest)
                 appendEvent(["type": "plan", "risk": plan.risk.rawValue, "planType": plan.type.rawValue])
                 sendJSON(connection, status: 200, value: plan, origin: request.headers["origin"])
             } catch {
@@ -170,8 +219,14 @@ private final class PadKeyDaemon {
                 var planRequest = try JSONDecoder().decode(ComputerUsePlanRequest.self, from: request.body)
                 let before = observe()
                 planRequest.observation = before
-                let plan = try DeterministicPlanningGateway.plan(planRequest)
-                let response = execute(plan: plan, approvalGranted: false, before: before)
+                let plan = try plan(for: planRequest)
+                let response = execute(
+                    plan: plan,
+                    approvalGranted: false,
+                    before: before,
+                    instruction: planRequest.instruction,
+                    accessMode: planRequest.accessMode
+                )
                 appendEvent([
                     "type": "run",
                     "ok": response.ok ? "true" : "false",
@@ -189,7 +244,9 @@ private final class PadKeyDaemon {
                 let response = execute(
                     plan: executionRequest.plan,
                     approvalGranted: executionRequest.approvalGranted,
-                    before: observe()
+                    before: observe(),
+                    instruction: executionRequest.plan.spoken,
+                    accessMode: .approveForMe
                 )
                 appendEvent([
                     "type": "execute",
@@ -275,6 +332,36 @@ private final class PadKeyDaemon {
         )
     }
 
+    private func plan(for request: ComputerUsePlanRequest) throws -> ComputerUsePlan {
+        let deterministic = try DeterministicPlanningGateway.plan(request)
+        guard shouldTryVisualPlanner(for: deterministic, instruction: request.instruction) else {
+            return deterministic
+        }
+        guard let observation = request.observation,
+              let visualPlan = localVisualModelPlan(
+                instruction: request.instruction,
+                accessMode: request.accessMode,
+                observation: observation,
+                failure: nil
+              )
+        else {
+            return deterministic
+        }
+        return visualPlan
+    }
+
+    private func shouldTryVisualPlanner(for plan: ComputerUsePlan, instruction: String) -> Bool {
+        if ProcessInfo.processInfo.environment["PADKEY_DISABLE_VISUAL_PLANNER"] == "1" {
+            return false
+        }
+        if ProcessInfo.processInfo.environment["PADKEY_VISUAL_PLANNER_FIRST"] == "1" {
+            return true
+        }
+        let isFallbackReobserve = plan.actions.count == 1 && plan.actions.first?.tool == .reobserve
+        let naturalMultiStep = instruction.lowercased().contains("then") || instruction.lowercased().contains("after that")
+        return isFallbackReobserve || naturalMultiStep
+    }
+
     private func requestAccessibilityPermission() -> PermissionRequestResponse {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         let options = [key: true] as CFDictionary
@@ -292,10 +379,249 @@ private final class PadKeyDaemon {
         )
     }
 
+    private func localVisualModelPlan(
+        instruction: String,
+        accessMode: PadKeyAccessModeName,
+        observation: ObservationSnapshot,
+        failure: VisualPlannerFailureContext?
+    ) -> ComputerUsePlan? {
+        guard let visualPlannerURL else { return nil }
+        let prompt = visualPlannerPrompt(
+            instruction: instruction,
+            observation: observation,
+            axSummary: observation.processIdentifier.map { accessibilityTreeSummary(pid: $0, limit: 90) } ?? ["No frontmost process is available."],
+            failure: failure
+        )
+        let model = selectedVisualPlannerModel()
+        let payload = LocalVisualPlannerRequest(
+            model: model,
+            prompt: prompt,
+            stream: false,
+            format: "json",
+            images: shouldSendScreenImage(to: model) ? captureScreenImageBase64().map { [$0] } : nil
+        )
+        guard let body = try? JSONEncoder().encode(payload) else { return nil }
+
+        var request = URLRequest(url: visualPlannerURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 8
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 8
+        configuration.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: configuration)
+        let semaphore = DispatchSemaphore(value: 0)
+        var output: Result<Data, Error>?
+        session.dataTask(with: request) { data, response, error in
+            defer { semaphore.signal() }
+            if let error {
+                output = .failure(error)
+                return
+            }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), let data else {
+                output = .failure(NSError(domain: "padkeyd.visualPlanner", code: 1))
+                return
+            }
+            output = .success(data)
+        }.resume()
+
+        guard semaphore.wait(timeout: .now() + 10) == .success,
+              let data = try? output?.get(),
+              let envelope = try? JSONDecoder().decode(LocalVisualPlannerResponse.self, from: data),
+              let json = extractJSONObject(from: envelope.response),
+              let draft = try? JSONDecoder().decode(ModelPlanDraft.self, from: Data(json.utf8))
+        else {
+            return nil
+        }
+
+        return typedPlan(
+            from: draft,
+            instruction: instruction,
+            accessMode: accessMode,
+            observation: observation,
+            fallbackReason: failure == nil ? "Local visual model planner" : "Local visual model recovery planner"
+        )
+    }
+
+    private func visualPlannerPrompt(
+        instruction: String,
+        observation: ObservationSnapshot,
+        axSummary: [String],
+        failure: VisualPlannerFailureContext?
+    ) -> String {
+        let failureText: String
+        if let failure,
+           let data = try? JSONEncoder().encode(failure),
+           let text = String(data: data, encoding: .utf8) {
+            failureText = text
+        } else {
+            failureText = "none"
+        }
+
+        return """
+        You are PadKey's local Mac computer-use planner. You receive the user's natural voice instruction, the current app context, an Accessibility tree summary, and an attached screenshot when screen capture is available.
+
+        Return only valid JSON. Do not include Markdown. Do not explain your reasoning.
+
+        JSON shape:
+        {"type":"answer|clarification|actionPlan|multiStepPlan|unsupported","spoken":"short user-facing response","actions":[{"tool":"openApp|switchApp|newWindow|openURL|tileWindow|click|focus|setValue|selectOption|keyPress|shortcut|typeText|scroll|wait|reobserve|screenshot|ocrQuery","target":"optional visible control text","text":"optional typed text","value":"optional app name, URL, placement, or field value","key":"optional key or shortcut","direction":"optional scroll direction"}],"reason":"short reason","options":["optional clarifying choices"]}
+
+        Hard constraints:
+        - Never invent tools outside the allowed tool list.
+        - Prefer visible Accessibility targets by exact label when clicking.
+        - Use openURL for browser destinations, not typeText.
+        - Use tileWindow with value leftHalf, rightHalf, or full for window layout.
+        - If the instruction would send, submit, call, buy, delete, upload, post, publish, install, use Terminal, enter credentials, or handle payment/medical content, return a clarification or a plan that will require approval; do not hide risk.
+        - If the current app cannot be controlled from the available context, return unsupported or clarification.
+        - Keep plans under 16 actions.
+
+        User instruction: \(instruction)
+
+        Current app:
+        - name: \(observation.frontmostAppName)
+        - bundle: \(observation.bundleIdentifier ?? "unknown")
+        - support tier: \(observation.supportTier.rawValue)
+        - focused element: \(observation.focusedElementDescription ?? "none")
+        - screen recording granted: \(observation.screenRecordingGranted)
+
+        Previous failed action, if any:
+        \(failureText)
+
+        Accessibility summary:
+        \(axSummary.joined(separator: "\n"))
+        """
+    }
+
+    private func typedPlan(
+        from draft: ModelPlanDraft,
+        instruction: String,
+        accessMode: PadKeyAccessModeName,
+        observation: ObservationSnapshot,
+        fallbackReason: String
+    ) -> ComputerUsePlan? {
+        let type = draft.type.flatMap(ComputerUsePlanType.init(rawValue:)) ?? .multiStepPlan
+        let actions = (draft.actions ?? []).compactMap { draftAction -> ComputerUseAction? in
+            guard let tool = ComputerUseActionTool(rawValue: draftAction.tool) else { return nil }
+            return ComputerUseAction(
+                tool: tool,
+                target: draftAction.target?.nilIfBlank,
+                text: draftAction.text?.nilIfBlank,
+                value: draftAction.value?.nilIfBlank,
+                key: draftAction.key?.nilIfBlank,
+                direction: draftAction.direction?.nilIfBlank
+            )
+        }
+        let spoken = draft.spoken?.nilIfBlank ?? "I found a local visual plan for this screen."
+        let risk = ProductionSafetyPolicy.risk(for: instruction, actions: actions)
+        let requiresApproval = ProductionSafetyPolicy.requiresApproval(
+            mode: accessMode,
+            risk: risk,
+            supportTier: observation.supportTier
+        )
+        let plan = ComputerUsePlan(
+            type: type,
+            spoken: spoken,
+            actions: actions,
+            options: draft.options ?? [],
+            risk: risk,
+            requiresApproval: requiresApproval,
+            supportTier: observation.supportTier,
+            reason: "\(fallbackReason): \(draft.reason?.nilIfBlank ?? "model returned typed JSON")"
+        )
+        do {
+            try ProductionSafetyPolicy.validate(plan)
+            return plan
+        } catch {
+            appendEvent([
+                "type": "visualPlanRejected",
+                "error": error.localizedDescription,
+                "instruction": instruction
+            ])
+            return nil
+        }
+    }
+
+    private func selectedVisualPlannerModel() -> String {
+        if let override = visualPlannerModelOverride?.nilIfBlank {
+            return override
+        }
+        let installed = installedLocalModelNames()
+        let preferred = ["gemma4:12b-mlx", "qwen3:4b", "qwen2.5-coder:7b", "llava:latest"]
+        if let match = preferred.first(where: installed.contains) {
+            return match
+        }
+        return installed.first ?? "llava:latest"
+    }
+
+    private func installedLocalModelNames() -> [String] {
+        guard let tagsURL = URL(string: "http://127.0.0.1:11434/api/tags") else { return [] }
+        var request = URLRequest(url: tagsURL)
+        request.timeoutInterval = 2
+
+        let semaphore = DispatchSemaphore(value: 0)
+        var names: [String] = []
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            defer { semaphore.signal() }
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let data,
+                  let tags = try? JSONDecoder().decode(LocalModelTagsResponse.self, from: data)
+            else {
+                return
+            }
+            names = tags.models.map(\.name)
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 2)
+        return names
+    }
+
+    private func shouldSendScreenImage(to model: String) -> Bool {
+        if ProcessInfo.processInfo.environment["PADKEY_LOCAL_PLANNER_SEND_IMAGES"] == "1" {
+            return true
+        }
+        let lower = model.lowercased()
+        return lower.contains("llava")
+            || lower.contains("vision")
+            || lower.contains("qwen2.5vl")
+            || lower.contains("qwen-vl")
+            || lower.contains("moondream")
+            || lower.contains("bakllava")
+    }
+
+    private func extractJSONObject(from response: String) -> String? {
+        guard let start = response.firstIndex(of: "{"),
+              let end = response.lastIndex(of: "}"),
+              start <= end
+        else {
+            return nil
+        }
+        return String(response[start...end])
+    }
+
+    private func captureScreenImageBase64() -> String? {
+        guard CGPreflightScreenCaptureAccess(),
+              let image = CGDisplayCreateImage(CGMainDisplayID())
+        else {
+            return nil
+        }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        let options = [kCGImageDestinationLossyCompressionQuality: 0.62] as CFDictionary
+        CGImageDestinationAddImage(destination, image, options)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return (data as Data).base64EncodedString()
+    }
+
     private func execute(
         plan: ComputerUsePlan,
         approvalGranted: Bool,
-        before: ObservationSnapshot
+        before: ObservationSnapshot,
+        instruction: String? = nil,
+        accessMode: PadKeyAccessModeName = .approveForMe
     ) -> ComputerUseExecutionResponse {
         let afterForEarlyReturn = { self.observe() }
 
@@ -361,18 +687,51 @@ private final class PadKeyDaemon {
 
         var currentObservation = before
         var results: [ComputerUseActionResult] = []
+        var pendingActions = plan.actions
+        var recoveryAttempts = 0
+        var seenRecoverySignatures = Set<String>()
 
-        for action in plan.actions {
+        while !pendingActions.isEmpty && results.count < 24 {
+            let action = pendingActions.removeFirst()
             let result = perform(action: action, observation: currentObservation)
             results.append(result)
             currentObservation = observe()
             if result.state == .blocked || result.state == .failed {
-                break
+                guard recoveryAttempts < 2,
+                      let instruction,
+                      let recoveryActions = recoveryActions(
+                        for: result,
+                        originalInstruction: instruction,
+                        accessMode: accessMode,
+                        approvalGranted: approvalGranted,
+                        observation: currentObservation,
+                        previousResults: results
+                      ),
+                      !recoveryActions.isEmpty
+                else {
+                    break
+                }
+
+                let signature = recoveryActions.map(actionSignature).joined(separator: "|")
+                guard !seenRecoverySignatures.contains(signature) else {
+                    break
+                }
+                seenRecoverySignatures.insert(signature)
+                recoveryAttempts += 1
+                let recoveryMarker = ComputerUseAction(tool: .reobserve)
+                results.append(ComputerUseActionResult(
+                    action: recoveryMarker,
+                    state: .succeeded,
+                    verified: true,
+                    message: "Recovery \(recoveryAttempts): re-observed the screen and queued \(recoveryActions.count) corrective action(s)."
+                ))
+                pendingActions = recoveryActions + pendingActions
             }
         }
 
         let after = currentObservation
-        let ok = !results.isEmpty && results.allSatisfy { $0.state == .succeeded && $0.verified }
+        let executableResults = results.filter { $0.action.tool != .reobserve || $0.message.hasPrefix("Recovery") == false }
+        let ok = !executableResults.isEmpty && executableResults.allSatisfy { $0.state == .succeeded && $0.verified }
         return ComputerUseExecutionResponse(
             ok: ok,
             plan: plan,
@@ -381,6 +740,74 @@ private final class PadKeyDaemon {
             results: results,
             message: ok ? plan.spoken : (results.last?.message ?? "The plan did not complete.")
         )
+    }
+
+    private func recoveryActions(
+        for failedResult: ComputerUseActionResult,
+        originalInstruction: String,
+        accessMode: PadKeyAccessModeName,
+        approvalGranted: Bool,
+        observation: ObservationSnapshot,
+        previousResults: [ComputerUseActionResult]
+    ) -> [ComputerUseAction]? {
+        let failure = VisualPlannerFailureContext(
+            failedTool: failedResult.action.tool,
+            failedTarget: failedResult.action.target,
+            failedValue: failedResult.action.value,
+            failedMessage: failedResult.message,
+            priorResults: previousResults.suffix(6).map { "\($0.action.tool.rawValue): \($0.state.rawValue) - \($0.message)" }
+        )
+
+        if let modelPlan = localVisualModelPlan(
+            instruction: originalInstruction,
+            accessMode: accessMode,
+            observation: observation,
+            failure: failure
+        ) {
+            if modelPlan.requiresApproval && !approvalGranted {
+                return nil
+            }
+            return modelPlan.actions
+        }
+
+        let fallback = deterministicRecoveryActions(for: failedResult, observation: observation)
+        guard !fallback.isEmpty else { return nil }
+        let risk = ProductionSafetyPolicy.risk(for: originalInstruction, actions: fallback)
+        if ProductionSafetyPolicy.requiresApproval(mode: accessMode, risk: risk, supportTier: observation.supportTier), !approvalGranted {
+            return nil
+        }
+        return fallback
+    }
+
+    private func deterministicRecoveryActions(
+        for failedResult: ComputerUseActionResult,
+        observation: ObservationSnapshot
+    ) -> [ComputerUseAction] {
+        switch failedResult.action.tool {
+        case .openURL:
+            let frontmost = normalizeAppName(observation.frontmostAppName)
+            if !["google chrome", "chrome", "safari"].contains(frontmost) {
+                return [ComputerUseAction(tool: .openApp, value: "chrome"), failedResult.action]
+            }
+            return [ComputerUseAction(tool: .wait), failedResult.action]
+        case .tileWindow, .newWindow:
+            return [ComputerUseAction(tool: .wait), failedResult.action]
+        case .click, .focus, .setValue, .selectOption:
+            return [ComputerUseAction(tool: .reobserve)]
+        default:
+            return []
+        }
+    }
+
+    private func actionSignature(_ action: ComputerUseAction) -> String {
+        [
+            action.tool.rawValue,
+            action.target ?? "",
+            action.text ?? "",
+            action.value ?? "",
+            action.key ?? "",
+            action.direction ?? ""
+        ].joined(separator: "::")
     }
 
     private func perform(action: ComputerUseAction, observation: ObservationSnapshot) -> ComputerUseActionResult {
@@ -413,6 +840,21 @@ private final class PadKeyDaemon {
                 return accessibilityBlockedResult(action)
             }
             return performKeyboardOrPointerAction(action)
+        case .newWindow:
+            guard AXIsProcessTrusted() else {
+                return accessibilityBlockedResult(action)
+            }
+            return performNewWindow(action)
+        case .openURL:
+            guard AXIsProcessTrusted() else {
+                return accessibilityBlockedResult(action)
+            }
+            return openURLInFrontmostBrowser(action)
+        case .tileWindow:
+            guard AXIsProcessTrusted() else {
+                return accessibilityBlockedResult(action)
+            }
+            return tileFrontmostWindow(action: action, observation: observation)
         case .click, .focus, .setValue, .selectOption:
             guard AXIsProcessTrusted() else {
                 return accessibilityBlockedResult(action)
@@ -664,6 +1106,197 @@ private final class PadKeyDaemon {
         return ComputerUseActionResult(action: action, state: .succeeded, verified: true, message: "Scrolled \(direction).")
     }
 
+    private func performNewWindow(_ action: ComputerUseAction) -> ComputerUseActionResult {
+        if let appName = action.value?.trimmingCharacters(in: .whitespacesAndNewlines), !appName.isEmpty {
+            let appResult = openOrSwitchApplication(action: ComputerUseAction(tool: .openApp, value: appName))
+            guard appResult.state == .succeeded else {
+                return ComputerUseActionResult(action: action, state: appResult.state, verified: false, message: appResult.message)
+            }
+        }
+        let shortcut = postShortcut(action: ComputerUseAction(tool: .shortcut, key: "command+n"), shortcut: "command+n")
+        return ComputerUseActionResult(
+            action: action,
+            state: shortcut.state,
+            verified: shortcut.verified,
+            message: shortcut.verified ? "Created a new window." : shortcut.message
+        )
+    }
+
+    private func openURLInFrontmostBrowser(_ action: ComputerUseAction) -> ComputerUseActionResult {
+        guard let rawURL = action.value?.trimmingCharacters(in: .whitespacesAndNewlines), !rawURL.isEmpty else {
+            return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing URL.")
+        }
+        let destination = normalizedWebDestination(rawURL)
+        let focus = postShortcut(action: ComputerUseAction(tool: .shortcut, key: "command+l"), shortcut: "command+l")
+        guard focus.state == .succeeded else {
+            return ComputerUseActionResult(action: action, state: focus.state, verified: false, message: focus.message)
+        }
+        Thread.sleep(forTimeInterval: 0.12)
+        let typed = postText(action: ComputerUseAction(tool: .typeText, text: destination), text: destination)
+        guard typed.state == .succeeded else {
+            return ComputerUseActionResult(action: action, state: typed.state, verified: false, message: typed.message)
+        }
+        Thread.sleep(forTimeInterval: 0.08)
+        let submitted = postShortcut(action: ComputerUseAction(tool: .keyPress, key: "return"), shortcut: "return")
+        return ComputerUseActionResult(
+            action: action,
+            state: submitted.state,
+            verified: submitted.verified,
+            message: submitted.verified ? "Submitted \(destination) in the frontmost browser." : submitted.message
+        )
+    }
+
+    private func normalizedWebDestination(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("://") { return trimmed }
+        if trimmed.contains(".") && !trimmed.contains(" ") {
+            return "https://\(trimmed)"
+        }
+        let query = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
+        return "https://www.google.com/search?q=\(query)"
+    }
+
+    private func tileFrontmostWindow(action: ComputerUseAction, observation: ObservationSnapshot) -> ComputerUseActionResult {
+        guard let placement = action.value?.trimmingCharacters(in: .whitespacesAndNewlines), !placement.isEmpty else {
+            return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing window placement.")
+        }
+        guard let pid = observation.processIdentifier else {
+            return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "No frontmost app is available for tiling.")
+        }
+        let appElement = AXUIElementCreateApplication(pid)
+        guard let window = focusedOrMainWindow(appElement) else {
+            return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "No frontmost window is available for tiling.")
+        }
+        guard let frame = frame(forPlacement: placement, near: window) else {
+            return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Unsupported window placement: \(placement).")
+        }
+        let positioned = setAXPoint(window, attribute: kAXPositionAttribute as String, point: frame.origin)
+        let sized = setAXSize(window, attribute: kAXSizeAttribute as String, size: frame.size)
+        Thread.sleep(forTimeInterval: 0.12)
+        let verified = positioned && sized && windowApproximatelyMatches(window, frame: frame)
+        let details = windowFrameDescription(window).map { " Actual: \($0)." } ?? ""
+        return ComputerUseActionResult(
+            action: action,
+            state: verified ? .succeeded : .failed,
+            verified: verified,
+            message: verified
+                ? "Tiled the frontmost window to \(placement)."
+                : "Tried to tile the frontmost window to \(placement), but verification failed. positioned=\(positioned) sized=\(sized) target=\(frameDescription(frame)).\(details)"
+        )
+    }
+
+    private func focusedOrMainWindow(_ appElement: AXUIElement) -> AXUIElement? {
+        let focusedAttributes = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].map { $0 as String }
+        for attribute in focusedAttributes {
+            var value: AnyObject?
+            if AXUIElementCopyAttributeValue(appElement, attribute as CFString, &value) == .success,
+               let window = value {
+                return (window as! AXUIElement)
+            }
+        }
+        var windowsValue: AnyObject?
+        if AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue) == .success,
+           let windows = windowsValue as? [AXUIElement] {
+            return windows.first
+        }
+        return nil
+    }
+
+    private func frame(forPlacement placement: String, near window: AXUIElement?) -> CGRect? {
+        guard let screen = preferredControlScreen() ?? NSScreen.main ?? screen(containing: window) ?? NSScreen.screens.first else { return nil }
+        let visible = accessibilityFrame(for: screen.visibleFrame)
+        let halfWidth = floor(visible.width / 2)
+        switch normalizeAppName(placement) {
+        case "left", "left half", "lefthalf":
+            return CGRect(x: visible.minX, y: visible.minY, width: halfWidth, height: visible.height)
+        case "right", "right half", "righthalf":
+            return CGRect(x: visible.minX + halfWidth, y: visible.minY, width: visible.width - halfWidth, height: visible.height)
+        case "full", "full screen", "fullscreen":
+            return visible
+        default:
+            return nil
+        }
+    }
+
+    private func preferredControlScreen() -> NSScreen? {
+        if let requested = ProcessInfo.processInfo.environment["PADKEY_CONTROL_DISPLAY"]?.nilIfBlank {
+            let normalizedRequest = normalizeAppName(requested)
+            return NSScreen.screens.first { normalizeAppName($0.localizedName).contains(normalizedRequest) }
+        }
+        if let builtIn = NSScreen.screens.first(where: { normalizeAppName($0.localizedName).contains("built in") }) {
+            return builtIn
+        }
+        if let originScreen = NSScreen.screens.first(where: { $0.frame.minX == 0 && $0.frame.minY == 0 }) {
+            return originScreen
+        }
+        return NSScreen.screens.min {
+            ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height)
+        }
+    }
+
+    private func accessibilityFrame(for appKitFrame: CGRect) -> CGRect {
+        let referenceMaxY = NSScreen.screens.first(where: { $0.frame.minX == 0 && $0.frame.minY == 0 })?.frame.maxY
+            ?? NSScreen.main?.frame.maxY
+            ?? appKitFrame.maxY
+        return CGRect(
+            x: appKitFrame.minX,
+            y: referenceMaxY - appKitFrame.maxY,
+            width: appKitFrame.width,
+            height: appKitFrame.height
+        )
+    }
+
+    private func screen(containing window: AXUIElement?) -> NSScreen? {
+        guard let window,
+              let position = copyCGPoint(window, attribute: kAXPositionAttribute as String),
+              let size = copyCGSize(window, attribute: kAXSizeAttribute as String)
+        else {
+            return nil
+        }
+        let centerX = position.x + (size.width / 2)
+        return NSScreen.screens.first { screen in
+            centerX >= screen.frame.minX && centerX <= screen.frame.maxX
+        }
+    }
+
+    private func setAXPoint(_ element: AXUIElement, attribute: String, point: CGPoint) -> Bool {
+        var mutable = point
+        guard let value = AXValueCreate(.cgPoint, &mutable) else { return false }
+        return AXUIElementSetAttributeValue(element, attribute as CFString, value) == .success
+    }
+
+    private func setAXSize(_ element: AXUIElement, attribute: String, size: CGSize) -> Bool {
+        var mutable = size
+        guard let value = AXValueCreate(.cgSize, &mutable) else { return false }
+        return AXUIElementSetAttributeValue(element, attribute as CFString, value) == .success
+    }
+
+    private func windowApproximatelyMatches(_ element: AXUIElement, frame: CGRect) -> Bool {
+        guard let position = copyCGPoint(element, attribute: kAXPositionAttribute as String),
+              let size = copyCGSize(element, attribute: kAXSizeAttribute as String)
+        else {
+            return false
+        }
+        let tolerance: CGFloat = 12
+        return abs(position.x - frame.origin.x) <= tolerance
+            && abs(position.y - frame.origin.y) <= tolerance
+            && abs(size.width - frame.size.width) <= tolerance
+            && abs(size.height - frame.size.height) <= tolerance
+    }
+
+    private func windowFrameDescription(_ element: AXUIElement) -> String? {
+        guard let position = copyCGPoint(element, attribute: kAXPositionAttribute as String),
+              let size = copyCGSize(element, attribute: kAXSizeAttribute as String)
+        else {
+            return nil
+        }
+        return frameDescription(CGRect(origin: position, size: size))
+    }
+
+    private func frameDescription(_ frame: CGRect) -> String {
+        "x=\(Int(frame.origin.x)) y=\(Int(frame.origin.y)) w=\(Int(frame.size.width)) h=\(Int(frame.size.height))"
+    }
+
     private func performAccessibilityAction(_ action: ComputerUseAction, observation: ObservationSnapshot) -> ComputerUseActionResult {
         guard let pid = observation.processIdentifier else {
             return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "No frontmost process is available.")
@@ -872,6 +1505,59 @@ private final class PadKeyDaemon {
         return (countElements(appElement, depth: 0, limit: 700), focusedDescription)
     }
 
+    private func accessibilityTreeSummary(pid: pid_t, limit: Int) -> [String] {
+        guard AXIsProcessTrusted() else { return ["Accessibility permission is not granted."] }
+        let appElement = AXUIElementCreateApplication(pid)
+        var lines: [String] = []
+        appendAccessibilitySummary(element: appElement, depth: 0, limit: limit, lines: &lines)
+        return lines.isEmpty ? ["No Accessibility elements were available."] : lines
+    }
+
+    private func appendAccessibilitySummary(
+        element: AXUIElement,
+        depth: Int,
+        limit: Int,
+        lines: inout [String]
+    ) {
+        guard depth < 6, lines.count < limit else { return }
+        let summary = summarizedAttributes(element)
+        if !summary.isEmpty {
+            let indent = String(repeating: "  ", count: depth)
+            lines.append("\(indent)- \(summary)")
+        }
+        var children: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success,
+              let childArray = children as? [AXUIElement]
+        else {
+            return
+        }
+        for child in childArray {
+            guard lines.count < limit else { return }
+            appendAccessibilitySummary(element: child, depth: depth + 1, limit: limit, lines: &lines)
+        }
+    }
+
+    private func summarizedAttributes(_ element: AXUIElement) -> String {
+        let attributes = [
+            ("role", kAXRoleAttribute as String),
+            ("title", kAXTitleAttribute as String),
+            ("description", kAXDescriptionAttribute as String),
+            ("value", kAXValueAttribute as String),
+            ("identifier", "AXIdentifier")
+        ]
+        let values = attributes.compactMap { label, attribute -> String? in
+            var value: AnyObject?
+            guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+                  let text = value as? String,
+                  let normalized = text.nilIfBlank
+            else {
+                return nil
+            }
+            return "\(label)=\(normalized)"
+        }
+        return values.joined(separator: " ")
+    }
+
     private func countElements(_ element: AXUIElement, depth: Int, limit: Int) -> Int {
         guard depth < 7, limit > 0 else { return 0 }
         var total = 1
@@ -984,6 +1670,13 @@ private final class PadKeyDaemon {
         var response = Data((headers.joined(separator: "\r\n") + "\r\n\r\n").utf8)
         response.append(body)
         connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+    }
+}
+
+private extension String {
+    var nilIfBlank: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
 

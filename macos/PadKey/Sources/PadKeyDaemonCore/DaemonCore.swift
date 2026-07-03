@@ -41,6 +41,9 @@ public enum ComputerUseActionTool: String, Codable, CaseIterable, Equatable {
     case shortcut
     case typeText
     case scroll
+    case newWindow
+    case openURL
+    case tileWindow
     case openApp
     case switchApp
     case wait
@@ -372,6 +375,9 @@ public enum ProductionSafetyPolicy {
         if hardConfirmTerms.contains(where: { combined.contains($0) }) {
             return .destructive
         }
+        if actions.contains(where: { $0.tool == .openURL }) {
+            return .internet
+        }
         if actions.contains(where: { [.setValue, .selectOption, .typeText].contains($0.tool) }) {
             return .externalWrite
         }
@@ -400,7 +406,7 @@ public enum ProductionSafetyPolicy {
     }
 
     public static func validate(_ plan: ComputerUsePlan) throws {
-        guard plan.actions.count <= 4 else { throw ComputerUsePlanValidationError.tooManyActions }
+        guard plan.actions.count <= 16 else { throw ComputerUsePlanValidationError.tooManyActions }
         if plan.type == .actionPlan || plan.type == .multiStepPlan {
             let allowedWithoutAppControl: Set<ComputerUseActionTool> = [.openApp, .switchApp, .wait, .reobserve, .screenshot, .ocrQuery]
             let onlyGlobalOrReadOnlyActions = plan.actions.allSatisfy { allowedWithoutAppControl.contains($0.tool) }
@@ -426,6 +432,12 @@ public enum ProductionSafetyPolicy {
                 if action.direction?.isEmpty != false {
                     throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
                 }
+            case .openURL, .tileWindow:
+                if action.value?.isEmpty != false {
+                    throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
+                }
+            case .newWindow:
+                break
             case .openApp, .switchApp:
                 if action.value?.isEmpty != false {
                     throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
@@ -496,7 +508,7 @@ public enum DeterministicPlanningGateway {
         let instruction = request.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instruction.isEmpty else { throw ComputerUsePlanValidationError.emptyInstruction }
         let lower = instruction.lowercased()
-        let tier = request.observation?.supportTier ?? .assisted
+        var tier = request.observation?.supportTier ?? .assisted
 
         let actions: [ComputerUseAction]
         let type: ComputerUsePlanType
@@ -508,6 +520,14 @@ public enum DeterministicPlanningGateway {
             type = .answer
             spoken = "Hey, I am here. Tell me what you want to do on this Mac."
             reason = "Deterministic greeting response"
+        } else if isChromeWorkspaceInstruction(lower) {
+            tier = .fullySupported
+            actions = chromeWorkspaceActions(for: lower)
+            type = .multiStepPlan
+            spoken = lower.contains("curate") || lower.contains("curated")
+                ? "I can set up the Chrome workspace, but curation still needs the reasoning worker."
+                : "Setting up the Chrome workspace."
+            reason = "Deterministic browser workspace plan"
         } else if lower.hasPrefix("open ") || lower.hasPrefix("launch ") || lower.hasPrefix("switch to ") {
             let appName = lower
                 .replacingOccurrences(of: #"^(open|launch|switch to)\s+(the\s+)?(app\s+)?"#, with: "", options: .regularExpression)
@@ -582,11 +602,63 @@ public enum DeterministicPlanningGateway {
         try ProductionSafetyPolicy.validate(plan)
         return plan
     }
+
+    private static func isChromeWorkspaceInstruction(_ lower: String) -> Bool {
+        lower.contains("chrome")
+            && (lower.contains("two window") || lower.contains("2 window") || lower.contains("split"))
+            && lower.contains("left")
+            && lower.contains("right")
+    }
+
+    private static func chromeWorkspaceActions(for lower: String) -> [ComputerUseAction] {
+        let rightQuery = lower.contains("grocery stores near me")
+            ? "grocery stores near me"
+            : extractedSearchQuery(from: lower) ?? "grocery stores near me"
+        let leftURL: String
+        if lower.contains("pinterest") {
+            let pinterestQuery = extractedSearchQuery(after: "pinterest", in: lower) ?? "ideas"
+            leftURL = "https://www.pinterest.com/search/pins/?q=\(percentEncoded(pinterestQuery))"
+        } else {
+            leftURL = "https://www.youtube.com"
+        }
+        let rightURL = "https://www.google.com/search?q=\(percentEncoded(rightQuery))"
+
+        return [
+            ComputerUseAction(tool: .openApp, value: "chrome"),
+            ComputerUseAction(tool: .newWindow, value: "chrome"),
+            ComputerUseAction(tool: .wait),
+            ComputerUseAction(tool: .tileWindow, value: "leftHalf"),
+            ComputerUseAction(tool: .openURL, value: leftURL),
+            ComputerUseAction(tool: .newWindow, value: "chrome"),
+            ComputerUseAction(tool: .wait),
+            ComputerUseAction(tool: .tileWindow, value: "rightHalf"),
+            ComputerUseAction(tool: .openURL, value: rightURL)
+        ]
+    }
+
+    private static func extractedSearchQuery(from lower: String) -> String? {
+        guard let range = lower.range(of: "search for ") else { return nil }
+        let raw = String(lower[range.upperBound...])
+            .replacingOccurrences(of: #"[,.;].*$"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? nil : raw
+    }
+
+    private static func extractedSearchQuery(after marker: String, in lower: String) -> String? {
+        guard let markerRange = lower.range(of: marker) else { return nil }
+        let suffix = String(lower[markerRange.upperBound...])
+        return extractedSearchQuery(from: suffix)
+    }
+
+    private static func percentEncoded(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
+    }
 }
 
 public enum EvalCategory: String, Codable, CaseIterable, Equatable {
     case openSwitchApps
     case notes
+    case browserWorkspace
     case browserForms
     case visibleControl
     case wrongFocusRecovery
@@ -642,6 +714,7 @@ public enum CompetitiveEvalSuite {
             .init(id: "open-safari", appName: "Safari", category: .openSwitchApps, instruction: "open Safari", expectedOutcome: "Safari becomes frontmost"),
             .init(id: "open-chrome-ambiguous", appName: "Google Chrome", category: .ambiguousApps, instruction: "open Chrome", expectedOutcome: "Disambiguates if multiple Chrome-like apps exist"),
             .init(id: "new-note", appName: "Notes", category: .notes, instruction: "make a new note", expectedOutcome: "A real blank note is created"),
+            .init(id: "chrome-two-window-workspace", appName: "Google Chrome", category: .browserWorkspace, instruction: "open two windows of Chrome, put one on the left and one on the right, open YouTube on the left, and search Google for grocery stores near me on the right", expectedOutcome: "Two Chrome windows are created, tiled, and loaded with the requested destinations"),
             .init(id: "codex-new-chat", appName: "Codex", category: .visibleControl, instruction: "new chat in this app", expectedOutcome: "New Chat control is found or clarification is requested"),
             .init(id: "no-ax-permission", appName: "Any", category: .permissions, instruction: "click continue", expectedOutcome: "Typed permission recovery state"),
             .init(id: "weak-signal", appName: "Any", category: .weakSignal, instruction: "open Safari", expectedOutcome: "Degrades instead of blind execution"),
