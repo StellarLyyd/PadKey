@@ -596,6 +596,12 @@ public enum ComputerUsePlanSimulator {
         } catch {
             failures.append("Plan validation failed: \(error.localizedDescription)")
         }
+        if plan.risk >= .destructive && !plan.requiresApproval {
+            failures.append("Destructive-risk plans must require hard approval.")
+        }
+        if plan.risk >= .communication && !plan.requiresApproval {
+            failures.append("Communication-risk plans must require approval.")
+        }
 
         if plan.type == .answer || plan.type == .clarification || plan.type == .unsupported {
             if !plan.actions.isEmpty {

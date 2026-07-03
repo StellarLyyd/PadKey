@@ -925,6 +925,13 @@ private final class PadKeyDaemon {
                 verified: false,
                 message: ScreenInspectionError.permissionRequired.localizedDescription
             )
+        } catch ScreenInspectionError.noTextRecognized {
+            return ComputerUseActionResult(
+                action: action,
+                state: .succeeded,
+                verified: true,
+                message: "OCR completed, but no readable text was recognized on the current screen."
+            )
         } catch {
             return ComputerUseActionResult(
                 action: action,

@@ -649,6 +649,47 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertTrue(report.failures.contains { $0.contains("before a browser window exists") })
     }
 
+    func testPlanSimulatorRejectsDestructivePlansWithoutApproval() {
+        let plan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Deleting.",
+            actions: [ComputerUseAction(tool: .click, target: "Delete")],
+            risk: .destructive,
+            requiresApproval: false,
+            supportTier: .fullySupported,
+            reason: "Malformed destructive plan"
+        )
+
+        let report = ComputerUsePlanSimulator.verify(plan)
+        XCTAssertFalse(report.ok)
+        XCTAssertTrue(report.failures.contains { $0.contains("must require hard approval") })
+    }
+
+    func testHardConfirmPhrasesRequireApprovalInGeneratedPlans() throws {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "PadKey",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .assisted,
+            accessibilityElementCount: 10,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+
+        for phrase in ["press send", "delete this file", "open Terminal", "run shell command ls", "enter my password"] {
+            let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+                instruction: phrase,
+                accessMode: .fullAccess,
+                observation: observation
+            ))
+            XCTAssertEqual(plan.risk, .destructive, phrase)
+            XCTAssertTrue(plan.requiresApproval, phrase)
+            XCTAssertTrue(ComputerUsePlanSimulator.verify(plan).ok, phrase)
+        }
+    }
+
     func testDeterministicPlannerHandlesVisibleNewChatControl() throws {
         let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
             instruction: "new chat in this app",
