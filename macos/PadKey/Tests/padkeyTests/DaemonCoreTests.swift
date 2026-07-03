@@ -697,6 +697,103 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(decoded, response)
     }
 
+    func testLoopSimulatorCompletesChromeWorkspacePlan() throws {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "PadKey",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .fullySupported,
+            accessibilityElementCount: 10,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+        let instruction = "open two windows of Chrome, put one window on the left side and the other on the right side, open YouTube on the left, and search Google for grocery stores near me on the right"
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: instruction,
+            accessMode: .fullAccess,
+            observation: observation
+        ))
+
+        let response = ComputerUseLoopSimulator.run(
+            instruction: instruction,
+            accessMode: .fullAccess,
+            plan: plan,
+            observation: observation
+        )
+
+        XCTAssertTrue(response.ok)
+        XCTAssertEqual(response.finalState, .succeeded)
+        XCTAssertEqual(response.turns.first?.plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL])
+        XCTAssertEqual(response.turns.first?.execution?.results.count, plan.actions.count)
+    }
+
+    func testLoopSimulatorStopsInternetWorkflowForApprovalMode() throws {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "PadKey",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .fullySupported,
+            accessibilityElementCount: 10,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+        let instruction = "open two windows of Chrome, put one window on the left side and the other on the right side, open YouTube on the left, and search Google for grocery stores near me on the right"
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: instruction,
+            accessMode: .approveForMe,
+            observation: observation
+        ))
+
+        let response = ComputerUseLoopSimulator.run(
+            instruction: instruction,
+            accessMode: .approveForMe,
+            plan: plan,
+            observation: observation
+        )
+
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.finalState, .approvalRequired)
+        XCTAssertEqual(response.turns.first?.state, .approvalRequired)
+    }
+
+    func testLoopSimulatorTreatsContextOnlyPlanAsMaxIterationsReached() {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "Codex",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .assisted,
+            accessibilityElementCount: 100,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+        let plan = ComputerUsePlan(
+            type: .multiStepPlan,
+            spoken: "I need to inspect the current screen before I can click that.",
+            actions: [ComputerUseAction(tool: .reobserve)],
+            risk: .readOnly,
+            requiresApproval: false,
+            supportTier: .assisted,
+            reason: "Visible target is described as hidden or unverifiable"
+        )
+
+        let response = ComputerUseLoopSimulator.run(
+            instruction: "click the invisible button",
+            accessMode: .fullAccess,
+            plan: plan,
+            observation: observation
+        )
+
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.finalState, .maxIterationsReached)
+        XCTAssertEqual(response.turns.map(\.state), [.needsReplan, .maxIterationsReached])
+    }
+
     func testPlanSimulatorAcceptsChromeCurationHandoff() throws {
         let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
             instruction: "open two windows of Chrome, put one on the left and one on the right, go to Pinterest on the left and search for kitchen ideas, search Google for grocery stores near me on the right, then curate a list from the Pinterest results",

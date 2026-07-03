@@ -556,6 +556,227 @@ public enum ComputerUseLoopAnalyzer {
     }
 }
 
+public enum ComputerUseLoopSimulator {
+    public static func run(
+        instruction: String,
+        accessMode: PadKeyAccessModeName,
+        plan: ComputerUsePlan,
+        observation: ObservationSnapshot
+    ) -> ComputerUseLoopResponse {
+        let startedAt = Date()
+
+        if plan.type == .answer {
+            let turn = ComputerUseLoopTurn(
+                index: 1,
+                observation: observation,
+                plan: plan,
+                state: .answered,
+                message: plan.spoken
+            )
+            return response(
+                ok: true,
+                instruction: instruction,
+                accessMode: accessMode,
+                startedAt: startedAt,
+                finalState: .answered,
+                turns: [turn],
+                message: plan.spoken
+            )
+        }
+
+        if plan.type == .clarification {
+            let turn = ComputerUseLoopTurn(
+                index: 1,
+                observation: observation,
+                plan: plan,
+                state: .clarificationNeeded,
+                message: plan.spoken
+            )
+            return response(
+                ok: false,
+                instruction: instruction,
+                accessMode: accessMode,
+                startedAt: startedAt,
+                finalState: .clarificationNeeded,
+                turns: [turn],
+                message: plan.spoken
+            )
+        }
+
+        if plan.type == .unsupported {
+            let turn = ComputerUseLoopTurn(
+                index: 1,
+                observation: observation,
+                plan: plan,
+                state: .unsupported,
+                message: plan.spoken
+            )
+            return response(
+                ok: false,
+                instruction: instruction,
+                accessMode: accessMode,
+                startedAt: startedAt,
+                finalState: .unsupported,
+                turns: [turn],
+                message: plan.spoken
+            )
+        }
+
+        if plan.requiresApproval {
+            let message = "Approval is required before PadKey can run this \(plan.risk.rawValue) plan."
+            let turn = ComputerUseLoopTurn(
+                index: 1,
+                observation: observation,
+                plan: plan,
+                state: .approvalRequired,
+                message: message
+            )
+            return response(
+                ok: false,
+                instruction: instruction,
+                accessMode: accessMode,
+                startedAt: startedAt,
+                finalState: .approvalRequired,
+                turns: [turn],
+                message: message
+            )
+        }
+
+        if ComputerUseLoopAnalyzer.isContextOnly(plan) {
+            let execution = executionResponse(
+                ok: true,
+                plan: plan,
+                observation: observation,
+                message: plan.spoken
+            )
+            let firstTurn = ComputerUseLoopTurn(
+                index: 1,
+                observation: observation,
+                plan: plan,
+                execution: execution,
+                state: .needsReplan,
+                message: "Observation refreshed; PadKey still needs an actionable plan."
+            )
+            let secondTurn = ComputerUseLoopTurn(
+                index: 2,
+                observation: observation,
+                plan: plan,
+                state: .maxIterationsReached,
+                message: "PadKey re-observed the screen but did not produce an actionable plan."
+            )
+            return response(
+                ok: false,
+                instruction: instruction,
+                accessMode: accessMode,
+                startedAt: startedAt,
+                finalState: .maxIterationsReached,
+                turns: [firstTurn, secondTurn],
+                message: secondTurn.message
+            )
+        }
+
+        let simulation = ComputerUsePlanSimulator.verify(plan)
+        if !simulation.ok {
+            let message = "Simulated loop failed: \(simulation.failures.joined(separator: "; "))"
+            let execution = executionResponse(
+                ok: false,
+                plan: plan,
+                observation: observation,
+                message: message,
+                failures: simulation.failures
+            )
+            let turn = ComputerUseLoopTurn(
+                index: 1,
+                observation: observation,
+                plan: plan,
+                execution: execution,
+                state: .failed,
+                message: message
+            )
+            return response(
+                ok: false,
+                instruction: instruction,
+                accessMode: accessMode,
+                startedAt: startedAt,
+                finalState: .failed,
+                turns: [turn],
+                message: message
+            )
+        }
+
+        let execution = executionResponse(
+            ok: true,
+            plan: plan,
+            observation: observation,
+            message: plan.spoken
+        )
+        let turn = ComputerUseLoopTurn(
+            index: 1,
+            observation: observation,
+            plan: plan,
+            execution: execution,
+            state: .succeeded,
+            message: plan.spoken
+        )
+        return response(
+            ok: true,
+            instruction: instruction,
+            accessMode: accessMode,
+            startedAt: startedAt,
+            finalState: .succeeded,
+            turns: [turn],
+            message: plan.spoken
+        )
+    }
+
+    private static func response(
+        ok: Bool,
+        instruction: String,
+        accessMode: PadKeyAccessModeName,
+        startedAt: Date,
+        finalState: ComputerUseLoopState,
+        turns: [ComputerUseLoopTurn],
+        message: String
+    ) -> ComputerUseLoopResponse {
+        ComputerUseLoopResponse(
+            ok: ok,
+            instruction: instruction,
+            accessMode: accessMode,
+            startedAt: startedAt,
+            finishedAt: Date(),
+            finalState: finalState,
+            turns: turns,
+            message: message
+        )
+    }
+
+    private static func executionResponse(
+        ok: Bool,
+        plan: ComputerUsePlan,
+        observation: ObservationSnapshot,
+        message: String,
+        failures: [String] = []
+    ) -> ComputerUseExecutionResponse {
+        let results = plan.actions.enumerated().map { index, action in
+            let failed = failures.indices.contains(index)
+            return ComputerUseActionResult(
+                action: action,
+                state: failed ? .failed : .succeeded,
+                verified: !failed,
+                message: failed ? failures[index] : "Simulated \(action.tool.rawValue)."
+            )
+        }
+        return ComputerUseExecutionResponse(
+            ok: ok,
+            plan: plan,
+            beforeObservation: observation,
+            afterObservation: observation,
+            results: results,
+            message: message
+        )
+    }
+}
+
 public struct ComputerUseSimulationReport: Codable, Equatable {
     public var ok: Bool
     public var verifiedActionCount: Int

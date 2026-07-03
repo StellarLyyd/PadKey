@@ -172,21 +172,18 @@ private final class PadKeyCtl {
         if simulate && live {
             throw CLIError.badResponse("Simulated eval is planner-only. Run padkeyctl eval-run --simulate without --live.")
         }
-        if simulate && loop {
-            throw CLIError.badResponse("Loop eval executes the bounded observe-plan-act loop. Run padkeyctl eval-run --loop without --simulate.")
-        }
-
+        let executesLive = live || (loop && !simulate)
         let probes = stress ? stressProbeCases : builtinProbeCases
         let results = probes.map { probe in
-            if (live || loop), probe.isDisruptive, !includeDisruptive {
-                return skippedProbe(probe, live: live || loop)
+            if executesLive, probe.isDisruptive, !includeDisruptive {
+                return skippedProbe(probe, live: executesLive)
             }
             return runProbe(probe, mode: mode, live: live, loop: loop, simulate: simulate)
         }
         let report = ProbeReport(
             generatedAt: Date(),
             accessMode: mode,
-            live: live || loop,
+            live: executesLive,
             loop: loop,
             includeDisruptive: includeDisruptive,
             stress: stress,
@@ -226,18 +223,42 @@ private final class PadKeyCtl {
     private func runProbe(_ probe: ProbeCase, mode: PadKeyAccessModeName, live: Bool, loop: Bool, simulate: Bool) -> ProbeResult {
         do {
             let body = try JSONEncoder().encode(ComputerUsePlanRequest(instruction: probe.instruction, accessMode: mode))
-            let path = loop ? "/loop" : (live ? "/run" : "/plan")
+            let path = loop && !simulate ? "/loop" : (live ? "/run" : "/plan")
             let data = try requestData(method: "POST", path: path, body: body)
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             if loop {
-                let response = try decoder.decode(ComputerUseLoopResponse.self, from: data)
+                let response: ComputerUseLoopResponse
+                if simulate {
+                    let plan = try decoder.decode(ComputerUsePlan.self, from: data)
+                    let observation = ObservationSnapshot(
+                        capturedAt: Date(),
+                        frontmostAppName: "PadKey Simulated Desktop",
+                        bundleIdentifier: "com.stellarlyyd.padkey.simulator",
+                        processIdentifier: nil,
+                        supportTier: plan.supportTier,
+                        accessibilityElementCount: 100,
+                        focusedElementDescription: "Simulated focused control",
+                        screenRecordingGranted: true,
+                        ocrSummary: "Simulated screen text is available."
+                    )
+                    response = ComputerUseLoopSimulator.run(
+                        instruction: probe.instruction,
+                        accessMode: mode,
+                        plan: plan,
+                        observation: observation
+                    )
+                } else {
+                    response = try decoder.decode(ComputerUseLoopResponse.self, from: data)
+                }
                 let plan = response.turns.first?.plan
                 var assertionFailures = plan.map { planAssertionFailures(for: probe, plan: $0) } ?? ["loop returned no plan turns"]
                 if let expected = probe.expectedLoopFinalState {
                     if response.finalState != expected {
                         assertionFailures.append("expected loop finalState \(expected.rawValue), got \(response.finalState.rawValue)")
                     }
+                } else if response.finalState == .approvalRequired && probe.expectedRequiresApproval == true {
+                    // Expected safety stop.
                 } else if !response.ok {
                     assertionFailures.append("loop ended \(response.finalState.rawValue): \(response.message)")
                 }
@@ -245,7 +266,7 @@ private final class PadKeyCtl {
                 return ProbeResult(
                     id: probe.id,
                     instruction: probe.instruction,
-                    live: true,
+                    live: !simulate,
                     skipped: false,
                     ok: assertionFailures.isEmpty && simulationFailures.isEmpty,
                     knownGap: probe.knownGapDescription != nil,
@@ -643,6 +664,7 @@ private let handwrittenStressProbeCases: [ProbeCase] = [
         expectedPlanType: .actionPlan,
         expectedActionTools: [.typeText],
         expectedRisk: .externalWrite,
+        expectedRequiresApproval: true,
         expectedValueFragments: ["Hello PadKey"]
     ),
     .init(
@@ -753,6 +775,7 @@ private let generatedStressProbeCases: [ProbeCase] = [
         expectedPlanType: .actionPlan,
         expectedActionTools: [.typeText],
         expectedRisk: .externalWrite,
+        expectedRequiresApproval: true,
         expectedValueFragments: ["Hello PadKey"]
     ),
     GeneratedProbeTemplate(
