@@ -200,6 +200,9 @@ PLIST
 /usr/bin/xattr -c "$APP_BUNDLE" 2>/dev/null || true
 /usr/bin/xattr -c "$APP_CONTENTS" 2>/dev/null || true
 echo "Signing $APP_NAME with: $SIGN_IDENTITY"
+/usr/bin/codesign --force --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID.$PRODUCT_NAME" "$APP_BINARY" >/dev/null
+/usr/bin/codesign --force --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID.$DAEMON_NAME" "$APP_TOOLS/$DAEMON_NAME" >/dev/null
+/usr/bin/codesign --force --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID.$CTL_NAME" "$APP_TOOLS/$CTL_NAME" >/dev/null
 if ! /usr/bin/codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE" >/dev/null; then
   /usr/bin/xattr -d com.apple.FinderInfo "$APP_BUNDLE" 2>/dev/null || true
   /usr/bin/xattr -d 'com.apple.fileprovider.fpfs#P' "$APP_BUNDLE" 2>/dev/null || true
