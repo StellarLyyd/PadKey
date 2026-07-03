@@ -642,7 +642,7 @@ public enum DeterministicPlanningGateway {
         let spoken: String
         let reason: String
 
-        if isGreeting(lowerCommand) {
+        if lowerCommand.isEmpty || isGreeting(lowerCommand) {
             actions = []
             type = .answer
             spoken = "Hey, I am here. Tell me what you want to do on this Mac."

@@ -144,6 +144,26 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(plan.type, .answer)
         XCTAssertTrue(plan.actions.isEmpty)
         XCTAssertEqual(plan.risk, .readOnly)
+
+        let wakePhrase = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "uh, hey PadKey",
+            accessMode: .approveForMe,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "PadKey",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .fullySupported,
+                accessibilityElementCount: 10,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(wakePhrase.type, .answer)
+        XCTAssertTrue(wakePhrase.actions.isEmpty)
+        XCTAssertEqual(wakePhrase.risk, .readOnly)
     }
 
     func testDeterministicPlannerHandlesOpenUpAndBringUpAppPhrases() throws {

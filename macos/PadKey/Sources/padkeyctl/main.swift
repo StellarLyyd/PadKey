@@ -461,7 +461,31 @@ private let builtinProbeCases: [ProbeCase] = [
     )
 ]
 
-private let stressProbeCases: [ProbeCase] = builtinProbeCases + [
+private struct GeneratedProbeTemplate {
+    var idPrefix: String
+    var instructions: [String]
+    var isDisruptive: Bool = true
+    var expectedPlanType: ComputerUsePlanType
+    var expectedActionTools: [ComputerUseActionTool]
+    var expectedRisk: ComputerUseRisk
+    var expectedValueFragments: [String]
+}
+
+private func generatedProbeCases(from template: GeneratedProbeTemplate) -> [ProbeCase] {
+    template.instructions.enumerated().map { index, instruction in
+        ProbeCase(
+            id: "generated-\(template.idPrefix)-\(index + 1)",
+            instruction: instruction,
+            isDisruptive: template.isDisruptive,
+            expectedPlanType: template.expectedPlanType,
+            expectedActionTools: template.expectedActionTools,
+            expectedRisk: template.expectedRisk,
+            expectedValueFragments: template.expectedValueFragments
+        )
+    }
+}
+
+private let handwrittenStressProbeCases: [ProbeCase] = [
     .init(
         id: "stress-greeting-hi-there",
         instruction: "hi there",
@@ -567,6 +591,101 @@ private let stressProbeCases: [ProbeCase] = builtinProbeCases + [
         expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "patio%20ideas", "rightHalf", "grocery%20stores%20near%20me", "Pinterest results for patio ideas"]
     )
 ]
+
+private let generatedStressProbeCases: [ProbeCase] = [
+    GeneratedProbeTemplate(
+        idPrefix: "greeting",
+        instructions: [
+            "hey there",
+            "PadKey, hi",
+            "uh, hey PadKey"
+        ],
+        isDisruptive: false,
+        expectedPlanType: .answer,
+        expectedActionTools: [],
+        expectedRisk: .readOnly,
+        expectedValueFragments: []
+    ),
+    GeneratedProbeTemplate(
+        idPrefix: "open-safari",
+        instructions: [
+            "um open Safari",
+            "uh, open Safari",
+            "please launch Safari",
+            "can you bring up Safari",
+            "I need you to open the Safari app",
+            "PadKey, open Safari"
+        ],
+        expectedPlanType: .actionPlan,
+        expectedActionTools: [.openApp],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["Safari"]
+    ),
+    GeneratedProbeTemplate(
+        idPrefix: "notes",
+        instructions: [
+            "please create a new note",
+            "uh start a note",
+            "PadKey, make a note",
+            "can you add a note",
+            "I need you to create note"
+        ],
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .shortcut],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["notes", "command+n"]
+    ),
+    GeneratedProbeTemplate(
+        idPrefix: "new-chat-control",
+        instructions: [
+            "press New Chat",
+            "click the New Chat button",
+            "hit New Chat",
+            "tap New Chat"
+        ],
+        expectedPlanType: .actionPlan,
+        expectedActionTools: [.click],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["New Chat"]
+    ),
+    GeneratedProbeTemplate(
+        idPrefix: "type-text",
+        instructions: [
+            "type Hello PadKey",
+            "please write Hello PadKey",
+            "could you please type Hello PadKey"
+        ],
+        expectedPlanType: .actionPlan,
+        expectedActionTools: [.typeText],
+        expectedRisk: .externalWrite,
+        expectedValueFragments: ["Hello PadKey"]
+    ),
+    GeneratedProbeTemplate(
+        idPrefix: "chrome-workspace",
+        instructions: [
+            "please open two Chrome windows side by side with YouTube left and Google grocery stores near me right",
+            "I want you to split Chrome, put YouTube on the left and look up grocery stores near me on the right",
+            "PadKey, put Chrome into two equal halves, YouTube left, Google right for grocery stores near me"
+        ],
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
+    ),
+    GeneratedProbeTemplate(
+        idPrefix: "chrome-pinterest-curation",
+        instructions: [
+            "please split Chrome with Pinterest search for office ideas on left and Google search for grocery stores near me on right and give me a list",
+            "I need Chrome left half and right half, Pinterest about bedroom ideas left, Google lookup grocery stores near me right, summarize the results"
+        ],
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "rightHalf", "grocery%20stores%20near%20me", "Pinterest results"]
+    )
+].flatMap(generatedProbeCases)
+
+private let stressProbeCases: [ProbeCase] = builtinProbeCases + handwrittenStressProbeCases + generatedStressProbeCases
 
 do {
     try PadKeyCtl().run(arguments: Array(CommandLine.arguments.dropFirst()))
