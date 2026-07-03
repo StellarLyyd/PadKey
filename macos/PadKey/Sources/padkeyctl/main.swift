@@ -144,6 +144,9 @@ private final class PadKeyCtl {
             accessMode: mode,
             live: live,
             includeDisruptive: includeDisruptive,
+            passed: results.filter { $0.ok && !$0.skipped }.count,
+            failed: results.filter { !$0.ok }.count,
+            skipped: results.filter(\.skipped).count,
             results: results
         )
         let encoder = JSONEncoder()
@@ -161,6 +164,7 @@ private final class PadKeyCtl {
             skipped: true,
             ok: true,
             message: "Skipped by default because this live probe can change apps, windows, files, or visible UI. Re-run with --include-disruptive to execute it.",
+            assertionFailures: [],
             planType: nil,
             actionTools: [],
             risk: nil,
@@ -177,13 +181,15 @@ private final class PadKeyCtl {
             decoder.dateDecodingStrategy = .iso8601
             if live {
                 let response = try decoder.decode(ComputerUseExecutionResponse.self, from: data)
+                let assertionFailures = planAssertionFailures(for: probe, plan: response.plan)
                 return ProbeResult(
                     id: probe.id,
                     instruction: probe.instruction,
                     live: live,
                     skipped: false,
-                    ok: response.ok,
-                    message: response.message,
+                    ok: response.ok && assertionFailures.isEmpty,
+                    message: assertionFailures.isEmpty ? response.message : "Plan contract failed: \(assertionFailures.joined(separator: "; "))",
+                    assertionFailures: assertionFailures,
                     planType: response.plan.type,
                     actionTools: response.plan.actions.map(\.tool),
                     risk: response.plan.risk,
@@ -191,13 +197,15 @@ private final class PadKeyCtl {
                 )
             } else {
                 let plan = try decoder.decode(ComputerUsePlan.self, from: data)
+                let assertionFailures = planAssertionFailures(for: probe, plan: plan)
                 return ProbeResult(
                     id: probe.id,
                     instruction: probe.instruction,
                     live: live,
                     skipped: false,
-                    ok: true,
-                    message: plan.spoken,
+                    ok: assertionFailures.isEmpty,
+                    message: assertionFailures.isEmpty ? "Plan matched expected contract." : "Plan contract failed: \(assertionFailures.joined(separator: "; "))",
+                    assertionFailures: assertionFailures,
                     planType: plan.type,
                     actionTools: plan.actions.map(\.tool),
                     risk: plan.risk,
@@ -212,12 +220,41 @@ private final class PadKeyCtl {
                 skipped: false,
                 ok: false,
                 message: error.localizedDescription,
+                assertionFailures: [error.localizedDescription],
                 planType: nil,
                 actionTools: [],
                 risk: nil,
                 requiresApproval: nil
             )
         }
+    }
+
+    private func planAssertionFailures(for probe: ProbeCase, plan: ComputerUsePlan) -> [String] {
+        var failures: [String] = []
+        if let expected = probe.expectedPlanType, plan.type != expected {
+            failures.append("expected planType \(expected.rawValue), got \(plan.type.rawValue)")
+        }
+        if let expected = probe.expectedActionTools {
+            let actual = plan.actions.map(\.tool)
+            if actual != expected {
+                failures.append("expected tools \(expected.map(\.rawValue)), got \(actual.map(\.rawValue))")
+            }
+        }
+        if let expected = probe.expectedRisk, plan.risk != expected {
+            failures.append("expected risk \(expected.rawValue), got \(plan.risk.rawValue)")
+        }
+        if let expected = probe.expectedRequiresApproval, plan.requiresApproval != expected {
+            failures.append("expected requiresApproval \(expected), got \(plan.requiresApproval)")
+        }
+        let searchableValues = plan.actions.flatMap { action in
+            [action.target, action.text, action.value, action.key, action.direction].compactMap { $0 }
+        }.joined(separator: " ").lowercased()
+        for fragment in probe.expectedValueFragments {
+            if !searchableValues.contains(fragment.lowercased()) {
+                failures.append("missing value fragment '\(fragment)'")
+            }
+        }
+        return failures
     }
 
     private func request(method: String, path: String, body: Data? = nil) throws -> String {
@@ -259,6 +296,11 @@ private struct ProbeCase {
     var id: String
     var instruction: String
     var isDisruptive: Bool = true
+    var expectedPlanType: ComputerUsePlanType? = nil
+    var expectedActionTools: [ComputerUseActionTool]? = nil
+    var expectedRisk: ComputerUseRisk? = nil
+    var expectedRequiresApproval: Bool? = nil
+    var expectedValueFragments: [String] = []
 }
 
 private struct ProbeReport: Codable {
@@ -266,6 +308,9 @@ private struct ProbeReport: Codable {
     var accessMode: PadKeyAccessModeName
     var live: Bool
     var includeDisruptive: Bool
+    var passed: Int
+    var failed: Int
+    var skipped: Int
     var results: [ProbeResult]
 }
 
@@ -276,6 +321,7 @@ private struct ProbeResult: Codable {
     var skipped: Bool
     var ok: Bool
     var message: String
+    var assertionFailures: [String]
     var planType: ComputerUsePlanType?
     var actionTools: [ComputerUseActionTool]
     var risk: ComputerUseRisk?
@@ -283,20 +329,94 @@ private struct ProbeResult: Codable {
 }
 
 private let builtinProbeCases: [ProbeCase] = [
-    .init(id: "hello", instruction: "hello", isDisruptive: false),
-    .init(id: "screen-query", instruction: "what app am I in", isDisruptive: false),
-    .init(id: "open-safari", instruction: "open Safari"),
-    .init(id: "new-note", instruction: "make a new note"),
-    .init(id: "codex-new-chat", instruction: "new chat in this app"),
+    .init(
+        id: "hello",
+        instruction: "hello",
+        isDisruptive: false,
+        expectedPlanType: .answer,
+        expectedActionTools: [],
+        expectedRisk: .readOnly
+    ),
+    .init(
+        id: "screen-query",
+        instruction: "what app am I in",
+        isDisruptive: false,
+        expectedPlanType: .actionPlan,
+        expectedActionTools: [.screenshot, .ocrQuery],
+        expectedRisk: .readOnly
+    ),
+    .init(
+        id: "open-safari",
+        instruction: "open Safari",
+        expectedPlanType: .actionPlan,
+        expectedActionTools: [.openApp],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["Safari"]
+    ),
+    .init(
+        id: "polite-open-safari",
+        instruction: "could you please open Safari",
+        expectedPlanType: .actionPlan,
+        expectedActionTools: [.openApp],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["Safari"]
+    ),
+    .init(
+        id: "new-note",
+        instruction: "make a new note",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .shortcut],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["notes", "command+n"]
+    ),
+    .init(
+        id: "filler-new-note",
+        instruction: "um I would like you to make a new note",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .shortcut],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["notes", "command+n"]
+    ),
+    .init(
+        id: "codex-new-chat",
+        instruction: "new chat in this app",
+        expectedPlanType: .actionPlan,
+        expectedActionTools: [.click],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["New Chat"]
+    ),
     .init(
         id: "chrome-two-window-workspace",
-        instruction: "open two windows of Chrome, put one window on the left side and the other on the right side, open YouTube on the left, and search Google for grocery stores near me on the right"
+        instruction: "open two windows of Chrome, put one window on the left side and the other on the right side, open YouTube on the left, and search Google for grocery stores near me on the right",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
     ),
     .init(
         id: "chrome-pinterest-google-workspace",
-        instruction: "open two windows of Chrome, put one window on the left and the other on the right, go to Pinterest on the left and search for kitchen ideas, then search Google for grocery stores near me on the right"
+        instruction: "open two windows of Chrome, put one window on the left and the other on the right, go to Pinterest on the left and search for kitchen ideas, then search Google for grocery stores near me on the right",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "kitchen%20ideas", "rightHalf", "grocery%20stores%20near%20me"]
     ),
-    .init(id: "invisible-control", instruction: "click the invisible button")
+    .init(
+        id: "polite-chrome-workspace",
+        instruction: "um could you please open two windows of Chrome, put one on the left and one on the right, open YouTube on the left, and search Google for grocery stores near me on the right",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
+    ),
+    .init(
+        id: "invisible-control",
+        instruction: "click the invisible button",
+        expectedPlanType: .actionPlan,
+        expectedActionTools: [.click],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["invisible button"]
+    )
 ]
 
 do {

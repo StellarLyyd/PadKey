@@ -102,6 +102,28 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertFalse(plan.requiresApproval)
     }
 
+    func testDeterministicPlannerHandlesPoliteOpenAppPhrase() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "could you please open Safari",
+            accessMode: .approveForMe,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "PadKey",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .fullySupported,
+                accessibilityElementCount: 10,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.type, .actionPlan)
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp])
+        XCTAssertEqual(plan.actions.first?.value, "Safari")
+    }
+
     func testDeterministicPlannerProducesNewNotePlan() throws {
         let observation = ObservationSnapshot(
             capturedAt: Date(),
@@ -126,6 +148,49 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(plan.actions.first?.value, "notes")
         XCTAssertEqual(plan.actions.last?.key, "command+n")
         XCTAssertFalse(plan.requiresApproval)
+    }
+
+    func testDeterministicPlannerHandlesFillerNewNotePhrase() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "um I would like you to make a new note",
+            accessMode: .approveForMe,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "Codex",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .assisted,
+                accessibilityElementCount: 10,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.type, .multiStepPlan)
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .shortcut])
+    }
+
+    func testDeterministicPlannerPreservesTypedTextCasingAfterPolitePrefix() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "please type Hello PadKey",
+            accessMode: .approveForMe,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "TextEdit",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .assisted,
+                accessibilityElementCount: 10,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.type, .actionPlan)
+        XCTAssertEqual(plan.actions.map(\.tool), [.typeText])
+        XCTAssertEqual(plan.actions.first?.text, "Hello PadKey")
     }
 
     func testDeterministicPlannerProducesChromeWorkspacePlan() throws {

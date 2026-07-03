@@ -632,7 +632,8 @@ public enum DeterministicPlanningGateway {
     public static func plan(_ request: ComputerUsePlanRequest) throws -> ComputerUsePlan {
         let instruction = request.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instruction.isEmpty else { throw ComputerUsePlanValidationError.emptyInstruction }
-        let lower = instruction.lowercased()
+        let command = normalizedSpokenCommand(instruction)
+        let lowerCommand = command.lowercased()
         var tier = request.observation?.supportTier ?? .assisted
 
         let actions: [ComputerUseAction]
@@ -640,28 +641,28 @@ public enum DeterministicPlanningGateway {
         let spoken: String
         let reason: String
 
-        if lower == "hello" || lower == "hi" || lower == "hey" {
+        if lowerCommand == "hello" || lowerCommand == "hi" || lowerCommand == "hey" {
             actions = []
             type = .answer
             spoken = "Hey, I am here. Tell me what you want to do on this Mac."
             reason = "Deterministic greeting response"
-        } else if isChromeWorkspaceInstruction(lower) {
+        } else if isChromeWorkspaceInstruction(lowerCommand) {
             tier = .fullySupported
-            actions = chromeWorkspaceActions(for: lower)
+            actions = chromeWorkspaceActions(for: lowerCommand)
             type = .multiStepPlan
-            spoken = lower.contains("curate") || lower.contains("curated")
+            spoken = lowerCommand.contains("curate") || lowerCommand.contains("curated")
                 ? "I can set up the Chrome workspace, but curation still needs the reasoning worker."
                 : "Setting up the Chrome workspace."
             reason = "Deterministic browser workspace plan"
-        } else if lower.hasPrefix("open ") || lower.hasPrefix("launch ") || lower.hasPrefix("switch to ") {
-            let appName = lower
-                .replacingOccurrences(of: #"^(open|launch|switch to)\s+(the\s+)?(app\s+)?"#, with: "", options: .regularExpression)
+        } else if lowerCommand.hasPrefix("open ") || lowerCommand.hasPrefix("launch ") || lowerCommand.hasPrefix("switch to ") {
+            let appName = command
+                .replacingOccurrences(of: #"^(open|launch|switch to)\s+(the\s+)?(app\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            actions = [ComputerUseAction(tool: lower.hasPrefix("switch") ? .switchApp : .openApp, value: appName)]
+            actions = [ComputerUseAction(tool: lowerCommand.hasPrefix("switch") ? .switchApp : .openApp, value: appName)]
             type = .actionPlan
-            spoken = lower.hasPrefix("switch") ? "Switching to \(appName)." : "Opening \(appName)."
+            spoken = lowerCommand.hasPrefix("switch") ? "Switching to \(appName)." : "Opening \(appName)."
             reason = "Deterministic app open/switch plan"
-        } else if lower.contains("new note") || lower.contains("make a note") || lower.contains("create a note") || lower.contains("create note") {
+        } else if lowerCommand.contains("new note") || lowerCommand.contains("make a note") || lowerCommand.contains("create a note") || lowerCommand.contains("create note") {
             actions = [
                 ComputerUseAction(tool: .openApp, value: "notes"),
                 ComputerUseAction(tool: .shortcut, key: "command+n")
@@ -669,30 +670,30 @@ public enum DeterministicPlanningGateway {
             type = .multiStepPlan
             spoken = "Opening Notes and creating a new note."
             reason = "Natural note creation plan over the shared execution loop"
-        } else if lower.contains("new chat") {
+        } else if lowerCommand.contains("new chat") {
             actions = [ComputerUseAction(tool: .click, target: "New Chat")]
             type = .actionPlan
             spoken = "Looking for the New Chat control."
             reason = "Visible-control plan for chat-style apps"
-        } else if lower.contains("what") && (lower.contains("screen") || lower.contains("see") || lower.contains("app")) {
+        } else if lowerCommand.contains("what") && (lowerCommand.contains("screen") || lowerCommand.contains("see") || lowerCommand.contains("app")) {
             actions = [ComputerUseAction(tool: .screenshot), ComputerUseAction(tool: .ocrQuery)]
             type = .actionPlan
             spoken = "I will inspect the current screen."
             reason = "Read-only screen query"
-        } else if lower.hasPrefix("click ") || lower.hasPrefix("press ") {
-            let target = instruction.replacingOccurrences(of: #"^(?i)(click|press)\s+(the\s+)?"#, with: "", options: .regularExpression)
+        } else if lowerCommand.hasPrefix("click ") || lowerCommand.hasPrefix("press ") {
+            let target = command.replacingOccurrences(of: #"^(click|press)\s+(the\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
             actions = [ComputerUseAction(tool: .click, target: target)]
             type = .actionPlan
             spoken = "Pressing \(target)."
             reason = "Deterministic click plan"
-        } else if lower.hasPrefix("type ") {
-            let text = instruction.replacingOccurrences(of: #"^(?i)type\s+"#, with: "", options: .regularExpression)
+        } else if lowerCommand.hasPrefix("type ") {
+            let text = command.replacingOccurrences(of: #"^type\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
             actions = [ComputerUseAction(tool: .typeText, text: text)]
             type = .actionPlan
             spoken = "Typing that text."
             reason = "Deterministic type plan"
-        } else if lower.hasPrefix("scroll ") {
-            let direction = lower.contains("up") ? "up" : lower.contains("left") ? "left" : lower.contains("right") ? "right" : "down"
+        } else if lowerCommand.hasPrefix("scroll ") {
+            let direction = lowerCommand.contains("up") ? "up" : lowerCommand.contains("left") ? "left" : lowerCommand.contains("right") ? "right" : "down"
             actions = [ComputerUseAction(tool: .scroll, direction: direction)]
             type = .actionPlan
             spoken = "Scrolling \(direction)."
@@ -726,6 +727,37 @@ public enum DeterministicPlanningGateway {
         )
         try ProductionSafetyPolicy.validate(plan)
         return plan
+    }
+
+    private static func normalizedSpokenCommand(_ lower: String) -> String {
+        var command = lower
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefixes = [
+            "hey padkey", "hey pad key", "padkey", "pad key",
+            "um", "uh", "umm", "like",
+            "can you please", "could you please", "would you please",
+            "go ahead and", "i want you to", "i would like you to",
+            "i'd like you to", "i need you to", "i would like to",
+            "please", "can you", "could you", "would you"
+        ].sorted { $0.count > $1.count }
+        var changed = true
+        while changed {
+            changed = false
+            let normalized = command.lowercased()
+            for prefix in prefixes {
+                if normalized == prefix {
+                    return ""
+                }
+                if normalized.hasPrefix(prefix + " ") {
+                    command = String(command.dropFirst(prefix.count))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    changed = true
+                    break
+                }
+            }
+        }
+        return command
     }
 
     private static func isChromeWorkspaceInstruction(_ lower: String) -> Bool {
