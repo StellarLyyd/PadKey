@@ -642,7 +642,7 @@ public enum DeterministicPlanningGateway {
         let spoken: String
         let reason: String
 
-        if lowerCommand == "hello" || lowerCommand == "hi" || lowerCommand == "hey" {
+        if isGreeting(lowerCommand) {
             actions = []
             type = .answer
             spoken = "Hey, I am here. Tell me what you want to do on this Mac."
@@ -656,15 +656,22 @@ public enum DeterministicPlanningGateway {
                 ? "Setting up the Chrome workspace, then curating from the visible results."
                 : "Setting up the Chrome workspace."
             reason = "Deterministic browser workspace plan"
-        } else if lowerCommand.hasPrefix("open ") || lowerCommand.hasPrefix("launch ") || lowerCommand.hasPrefix("switch to ") {
+        } else if isAppOpenOrSwitchCommand(lowerCommand) {
             let appName = command
-                .replacingOccurrences(of: #"^(open|launch|switch to)\s+(the\s+)?(app\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: #"^(open up|bring up|switch to|open|launch)\s+(the\s+)?(app\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: #"\s+app$"#, with: "", options: [.regularExpression, .caseInsensitive])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             actions = [ComputerUseAction(tool: lowerCommand.hasPrefix("switch") ? .switchApp : .openApp, value: appName)]
             type = .actionPlan
             spoken = lowerCommand.hasPrefix("switch") ? "Switching to \(appName)." : "Opening \(appName)."
             reason = "Deterministic app open/switch plan"
-        } else if lowerCommand.contains("new note") || lowerCommand.contains("make a note") || lowerCommand.contains("create a note") || lowerCommand.contains("create note") {
+        } else if lowerCommand.contains("new note")
+            || lowerCommand.contains("make a note")
+            || lowerCommand.contains("create a note")
+            || lowerCommand.contains("create note")
+            || lowerCommand.contains("create me a note")
+            || lowerCommand.contains("start a note")
+            || lowerCommand.contains("add a note") {
             actions = [
                 ComputerUseAction(tool: .openApp, value: "notes"),
                 ComputerUseAction(tool: .shortcut, key: "command+n")
@@ -672,7 +679,7 @@ public enum DeterministicPlanningGateway {
             type = .multiStepPlan
             spoken = "Opening Notes and creating a new note."
             reason = "Natural note creation plan over the shared execution loop"
-        } else if lowerCommand.contains("new chat") {
+        } else if lowerCommand.contains("new chat") && !isExplicitPressCommand(lowerCommand) {
             actions = [ComputerUseAction(tool: .click, target: "New Chat")]
             type = .actionPlan
             spoken = "Looking for the New Chat control."
@@ -682,14 +689,14 @@ public enum DeterministicPlanningGateway {
             type = .actionPlan
             spoken = "I will inspect the current screen."
             reason = "Read-only screen query"
-        } else if lowerCommand.hasPrefix("click ") || lowerCommand.hasPrefix("press ") {
-            let target = command.replacingOccurrences(of: #"^(click|press)\s+(the\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
+        } else if isExplicitPressCommand(lowerCommand) {
+            let target = command.replacingOccurrences(of: #"^(click|press|tap|hit)\s+(the\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
             actions = [ComputerUseAction(tool: .click, target: target)]
             type = .actionPlan
             spoken = "Pressing \(target)."
             reason = "Deterministic click plan"
-        } else if lowerCommand.hasPrefix("type ") {
-            let text = command.replacingOccurrences(of: #"^type\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
+        } else if lowerCommand.hasPrefix("type ") || lowerCommand.hasPrefix("write ") {
+            let text = command.replacingOccurrences(of: #"^(type|write)\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
             actions = [ComputerUseAction(tool: .typeText, text: text)]
             type = .actionPlan
             spoken = "Typing that text."
@@ -731,10 +738,39 @@ public enum DeterministicPlanningGateway {
         return plan
     }
 
+    private static func isGreeting(_ lower: String) -> Bool {
+        let cleaned = lower
+            .replacingOccurrences(of: #"[^a-z\s]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return [
+            "hello", "hi", "hey",
+            "hello there", "hi there", "hey there",
+            "hello padkey", "hi padkey", "hey padkey",
+            "hello pad key", "hi pad key", "hey pad key"
+        ].contains(cleaned)
+    }
+
+    private static func isAppOpenOrSwitchCommand(_ lower: String) -> Bool {
+        lower.hasPrefix("open ")
+            || lower.hasPrefix("open up ")
+            || lower.hasPrefix("launch ")
+            || lower.hasPrefix("bring up ")
+            || lower.hasPrefix("switch to ")
+    }
+
+    private static func isExplicitPressCommand(_ lower: String) -> Bool {
+        lower.hasPrefix("click ")
+            || lower.hasPrefix("press ")
+            || lower.hasPrefix("tap ")
+            || lower.hasPrefix("hit ")
+    }
+
     private static func normalizedSpokenCommand(_ lower: String) -> String {
         var command = lower
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefixSeparators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",.;:!?"))
         let prefixes = [
             "hey padkey", "hey pad key", "padkey", "pad key",
             "um", "uh", "umm", "like",
@@ -751,9 +787,11 @@ public enum DeterministicPlanningGateway {
                 if normalized == prefix {
                     return ""
                 }
-                if normalized.hasPrefix(prefix + " ") {
+                let prefixEnd = normalized.index(normalized.startIndex, offsetBy: min(prefix.count, normalized.count))
+                if normalized.hasPrefix(prefix),
+                   (prefixEnd == normalized.endIndex || normalized[prefixEnd].unicodeScalars.allSatisfy({ prefixSeparators.contains($0) })) {
                     command = String(command.dropFirst(prefix.count))
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .trimmingCharacters(in: prefixSeparators)
                     changed = true
                     break
                 }
@@ -770,6 +808,9 @@ public enum DeterministicPlanningGateway {
                 of: #"\b(two|2|pair of|couple of)\b.{0,36}\bwindows?\b"#,
                 options: .regularExpression
             ) != nil
+            || command.contains("two equal halves")
+            || command.contains("two halves")
+            || (command.contains("left half") && command.contains("right half"))
             || command.contains("split chrome")
             || command.contains("chrome split")
         let describesPlacement =
@@ -885,6 +926,8 @@ public enum DeterministicPlanningGateway {
     private static func cleanedSearchQuery(_ raw: String) -> String? {
         var query = raw
             .replacingOccurrences(of: #"\b(on|in)\s+the\s+(left|right)(\s+(side|window))?.*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\b(left|right)\s+and\s+(google|pinterest|youtube)\b.*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\b(left|right)(\s+(side|window|half))?$"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\b(?:and\s+)?then\b.*$"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\band\s+(curate|pull|put|make|give|summarize|read)\b.*$"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\bfrom\s+the\s+(pinterest|google)\s+results.*$"#, with: "", options: .regularExpression)

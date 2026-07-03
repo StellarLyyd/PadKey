@@ -19,7 +19,7 @@ private enum CLIError: LocalizedError {
               padkeyctl plan [--ask|--approve|--full] <instruction>
               padkeyctl run [--ask|--approve|--full] <instruction>
               padkeyctl inject [--ask|--approve|--full] <instruction>
-              padkeyctl eval-run [--live] [--include-disruptive] [--ask|--approve|--full]
+              padkeyctl eval-run [--stress] [--live] [--include-disruptive] [--ask|--approve|--full]
             """
         case .daemonUnavailable(let message):
             return "padkeyd is unavailable: \(message)"
@@ -116,6 +116,7 @@ private final class PadKeyCtl {
         var mode: PadKeyAccessModeName = .approveForMe
         var live = false
         var includeDisruptive = false
+        var stress = false
         for argument in arguments {
             switch argument {
             case "--ask":
@@ -128,12 +129,19 @@ private final class PadKeyCtl {
                 live = true
             case "--include-disruptive":
                 includeDisruptive = true
+            case "--stress":
+                stress = true
             default:
                 throw CLIError.usage
             }
         }
 
-        let results = builtinProbeCases.map { probe in
+        if stress && live {
+            throw CLIError.badResponse("Stress eval is planner-only. Run padkeyctl eval-run --stress without --live.")
+        }
+
+        let probes = stress ? stressProbeCases : builtinProbeCases
+        let results = probes.map { probe in
             if live, probe.isDisruptive, !includeDisruptive {
                 return skippedProbe(probe, live: live)
             }
@@ -144,6 +152,7 @@ private final class PadKeyCtl {
             accessMode: mode,
             live: live,
             includeDisruptive: includeDisruptive,
+            stress: stress,
             passed: results.filter { $0.ok && !$0.skipped }.count,
             failed: results.filter { !$0.ok }.count,
             skipped: results.filter(\.skipped).count,
@@ -314,6 +323,7 @@ private struct ProbeReport: Codable {
     var accessMode: PadKeyAccessModeName
     var live: Bool
     var includeDisruptive: Bool
+    var stress: Bool
     var passed: Int
     var failed: Int
     var skipped: Int
@@ -448,6 +458,113 @@ private let builtinProbeCases: [ProbeCase] = [
         expectedActionTools: [.click],
         expectedRisk: .reversible,
         expectedValueFragments: ["invisible button"]
+    )
+]
+
+private let stressProbeCases: [ProbeCase] = builtinProbeCases + [
+    .init(
+        id: "stress-greeting-hi-there",
+        instruction: "hi there",
+        isDisruptive: false,
+        expectedPlanType: .answer,
+        expectedActionTools: [],
+        expectedRisk: .readOnly
+    ),
+    .init(
+        id: "stress-greeting-filler-punctuation",
+        instruction: "um, hello PadKey",
+        isDisruptive: false,
+        expectedPlanType: .answer,
+        expectedActionTools: [],
+        expectedRisk: .readOnly
+    ),
+    .init(
+        id: "stress-open-up-safari",
+        instruction: "open up Safari",
+        expectedPlanType: .actionPlan,
+        expectedActionTools: [.openApp],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["Safari"]
+    ),
+    .init(
+        id: "stress-bring-up-safari",
+        instruction: "bring up the Safari app",
+        expectedPlanType: .actionPlan,
+        expectedActionTools: [.openApp],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["Safari"]
+    ),
+    .init(
+        id: "stress-create-me-a-note",
+        instruction: "could you create me a note",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .shortcut],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["notes", "command+n"]
+    ),
+    .init(
+        id: "stress-start-a-note",
+        instruction: "start a note in Notes",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .shortcut],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["notes", "command+n"]
+    ),
+    .init(
+        id: "stress-tap-new-chat",
+        instruction: "tap the New Chat button",
+        expectedPlanType: .actionPlan,
+        expectedActionTools: [.click],
+        expectedRisk: .reversible,
+        expectedValueFragments: ["New Chat button"]
+    ),
+    .init(
+        id: "stress-write-text",
+        instruction: "please write Hello PadKey",
+        expectedPlanType: .actionPlan,
+        expectedActionTools: [.typeText],
+        expectedRisk: .externalWrite,
+        expectedValueFragments: ["Hello PadKey"]
+    ),
+    .init(
+        id: "stress-pair-chrome-windows",
+        instruction: "I need a pair of Chrome windows side by side, YouTube on the left and Google on the right for grocery stores near me",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
+    ),
+    .init(
+        id: "stress-split-chrome-punctuation",
+        instruction: "Uh, could you please split Chrome: YouTube left; Google right; look up grocery stores near me.",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
+    ),
+    .init(
+        id: "stress-google-chrome-equal-halves",
+        instruction: "open Google Chrome in two equal halves, put YouTube left and search Google for grocery stores near me on the right",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
+    ),
+    .init(
+        id: "stress-pinterest-desk-list",
+        instruction: "put Chrome into a left half and a right half with Pinterest search for desk setup ideas on left and Google search for grocery stores near me on right and make a list",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "desk%20setup%20ideas", "rightHalf", "grocery%20stores%20near%20me", "Pinterest results for desk setup ideas"]
+    ),
+    .init(
+        id: "stress-pinterest-about-readback",
+        instruction: "split Chrome screen with Pinterest about patio ideas left and Google lookup grocery stores near me right, then read back a list",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "patio%20ideas", "rightHalf", "grocery%20stores%20near%20me", "Pinterest results for patio ideas"]
     )
 ]
 

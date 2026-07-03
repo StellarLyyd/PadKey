@@ -124,6 +124,57 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(plan.actions.first?.value, "Safari")
     }
 
+    func testDeterministicPlannerHandlesGreetingWithFillerPunctuation() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "um, hello PadKey",
+            accessMode: .approveForMe,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "PadKey",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .fullySupported,
+                accessibilityElementCount: 10,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.type, .answer)
+        XCTAssertTrue(plan.actions.isEmpty)
+        XCTAssertEqual(plan.risk, .readOnly)
+    }
+
+    func testDeterministicPlannerHandlesOpenUpAndBringUpAppPhrases() throws {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "PadKey",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .fullySupported,
+            accessibilityElementCount: 10,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+        let openUp = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "open up Safari",
+            accessMode: .approveForMe,
+            observation: observation
+        ))
+        let bringUp = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "bring up the Safari app",
+            accessMode: .approveForMe,
+            observation: observation
+        ))
+
+        XCTAssertEqual(openUp.actions.map(\.tool), [.openApp])
+        XCTAssertEqual(openUp.actions.first?.value, "Safari")
+        XCTAssertEqual(bringUp.actions.map(\.tool), [.openApp])
+        XCTAssertEqual(bringUp.actions.first?.value, "Safari")
+    }
+
     func testDeterministicPlannerProducesNewNotePlan() throws {
         let observation = ObservationSnapshot(
             capturedAt: Date(),
@@ -171,9 +222,53 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .shortcut])
     }
 
+    func testDeterministicPlannerHandlesCreateMeANotePhrase() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "could you create me a note",
+            accessMode: .approveForMe,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "Codex",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .assisted,
+                accessibilityElementCount: 10,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.type, .multiStepPlan)
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .shortcut])
+        XCTAssertEqual(plan.actions.first?.value, "notes")
+    }
+
     func testDeterministicPlannerPreservesTypedTextCasingAfterPolitePrefix() throws {
         let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
             instruction: "please type Hello PadKey",
+            accessMode: .approveForMe,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "TextEdit",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .assisted,
+                accessibilityElementCount: 10,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.type, .actionPlan)
+        XCTAssertEqual(plan.actions.map(\.tool), [.typeText])
+        XCTAssertEqual(plan.actions.first?.text, "Hello PadKey")
+    }
+
+    func testDeterministicPlannerHandlesWriteTextPhrase() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "please write Hello PadKey",
             accessMode: .approveForMe,
             observation: ObservationSnapshot(
                 capturedAt: Date(),
@@ -314,6 +409,37 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(plan.actions[4].value, "https://www.pinterest.com/search/pins/?q=kitchen%20storage%20ideas")
         XCTAssertEqual(plan.actions[8].value, "https://www.google.com/search?q=nearby%20grocery%20stores")
         XCTAssertEqual(plan.actions.last?.value, "Pinterest results for kitchen storage ideas")
+    }
+
+    func testChromeWorkspaceHandlesStressPunctuationAndReadbackVariants() throws {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "PadKey",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .fullySupported,
+            accessibilityElementCount: 10,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+
+        let split = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "Uh, could you please split Chrome: YouTube left; Google right; look up grocery stores near me.",
+            accessMode: .fullAccess,
+            observation: observation
+        ))
+        let readback = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "split Chrome screen with Pinterest about patio ideas left and Google lookup grocery stores near me right, then read back a list",
+            accessMode: .fullAccess,
+            observation: observation
+        ))
+
+        XCTAssertEqual(split.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL])
+        XCTAssertEqual(split.actions[8].value, "https://www.google.com/search?q=grocery%20stores%20near%20me")
+        XCTAssertEqual(readback.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent])
+        XCTAssertEqual(readback.actions[4].value, "https://www.pinterest.com/search/pins/?q=patio%20ideas")
+        XCTAssertEqual(readback.actions.last?.value, "Pinterest results for patio ideas")
     }
 
     func testCurateVisibleContentIsReadOnlyAndAllowedWithoutAppControl() throws {
@@ -469,6 +595,29 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(plan.type, .actionPlan)
         XCTAssertEqual(plan.actions.first?.tool, .click)
         XCTAssertEqual(plan.actions.first?.target, "New Chat")
+        XCTAssertEqual(plan.supportTier, .assisted)
+    }
+
+    func testDeterministicPlannerHandlesTapVisibleControl() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "tap the New Chat button",
+            accessMode: .approveForMe,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "Codex",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .assisted,
+                accessibilityElementCount: 100,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.type, .actionPlan)
+        XCTAssertEqual(plan.actions.first?.tool, .click)
+        XCTAssertEqual(plan.actions.first?.target, "New Chat button")
         XCTAssertEqual(plan.supportTier, .assisted)
     }
 
