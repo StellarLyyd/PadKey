@@ -147,6 +147,7 @@ private final class PadKeyCtl {
             passed: results.filter { $0.ok && !$0.skipped }.count,
             failed: results.filter { !$0.ok }.count,
             skipped: results.filter(\.skipped).count,
+            knownGaps: results.filter(\.knownGap).count,
             results: results
         )
         let encoder = JSONEncoder()
@@ -163,8 +164,9 @@ private final class PadKeyCtl {
             live: live,
             skipped: true,
             ok: true,
+            knownGap: probe.knownGapDescription != nil,
             message: "Skipped by default because this live probe can change apps, windows, files, or visible UI. Re-run with --include-disruptive to execute it.",
-            assertionFailures: [],
+            assertionFailures: probe.knownGapDescription.map { [$0] } ?? [],
             planType: nil,
             actionTools: [],
             risk: nil,
@@ -188,6 +190,7 @@ private final class PadKeyCtl {
                     live: live,
                     skipped: false,
                     ok: response.ok && assertionFailures.isEmpty,
+                    knownGap: probe.knownGapDescription != nil,
                     message: assertionFailures.isEmpty ? response.message : "Plan contract failed: \(assertionFailures.joined(separator: "; "))",
                     assertionFailures: assertionFailures,
                     planType: response.plan.type,
@@ -204,6 +207,7 @@ private final class PadKeyCtl {
                     live: live,
                     skipped: false,
                     ok: assertionFailures.isEmpty,
+                    knownGap: probe.knownGapDescription != nil,
                     message: assertionFailures.isEmpty ? "Plan matched expected contract." : "Plan contract failed: \(assertionFailures.joined(separator: "; "))",
                     assertionFailures: assertionFailures,
                     planType: plan.type,
@@ -219,6 +223,7 @@ private final class PadKeyCtl {
                 live: live,
                 skipped: false,
                 ok: false,
+                knownGap: probe.knownGapDescription != nil,
                 message: error.localizedDescription,
                 assertionFailures: [error.localizedDescription],
                 planType: nil,
@@ -254,7 +259,18 @@ private final class PadKeyCtl {
                 failures.append("missing value fragment '\(fragment)'")
             }
         }
+        if probe.requiresCurationStage && !planSupportsCuration(plan) {
+            let description = probe.knownGapDescription ?? "curation stage is required but missing"
+            failures.append(description)
+        }
         return failures
+    }
+
+    private func planSupportsCuration(_ plan: ComputerUsePlan) -> Bool {
+        let searchable = ([plan.spoken, plan.reason] + plan.actions.flatMap { action in
+            [action.target, action.text, action.value, action.key, action.direction].compactMap { $0 }
+        }).joined(separator: " ").lowercased()
+        return searchable.contains("curat") && !searchable.contains("still needs")
     }
 
     private func request(method: String, path: String, body: Data? = nil) throws -> String {
@@ -301,6 +317,8 @@ private struct ProbeCase {
     var expectedRisk: ComputerUseRisk? = nil
     var expectedRequiresApproval: Bool? = nil
     var expectedValueFragments: [String] = []
+    var requiresCurationStage: Bool = false
+    var knownGapDescription: String? = nil
 }
 
 private struct ProbeReport: Codable {
@@ -311,6 +329,7 @@ private struct ProbeReport: Codable {
     var passed: Int
     var failed: Int
     var skipped: Int
+    var knownGaps: Int
     var results: [ProbeResult]
 }
 
@@ -320,6 +339,7 @@ private struct ProbeResult: Codable {
     var live: Bool
     var skipped: Bool
     var ok: Bool
+    var knownGap: Bool
     var message: String
     var assertionFailures: [String]
     var planType: ComputerUsePlanType?
@@ -400,6 +420,16 @@ private let builtinProbeCases: [ProbeCase] = [
         expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "kitchen%20ideas", "rightHalf", "grocery%20stores%20near%20me"]
+    ),
+    .init(
+        id: "chrome-pinterest-curation-gap",
+        instruction: "open two windows of Chrome, put one on the left and one on the right, go to Pinterest on the left and search for kitchen ideas, search Google for grocery stores near me on the right, then curate a list from the Pinterest results",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "kitchen%20ideas", "rightHalf", "grocery%20stores%20near%20me"],
+        requiresCurationStage: true,
+        knownGapDescription: "Known gap: workspace setup is planned, but PadKey does not yet add a real curation/readback stage."
     ),
     .init(
         id: "polite-chrome-workspace",
