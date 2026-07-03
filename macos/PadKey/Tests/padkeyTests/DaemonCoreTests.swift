@@ -595,6 +595,108 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(decoded, response)
     }
 
+    func testLoopAnalyzerTreatsReobserveOnlyAsIncomplete() {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "Codex",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .assisted,
+            accessibilityElementCount: 100,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+        let plan = ComputerUsePlan(
+            type: .multiStepPlan,
+            spoken: "Checking the screen again.",
+            actions: [ComputerUseAction(tool: .reobserve)],
+            risk: .readOnly,
+            requiresApproval: false,
+            supportTier: .assisted,
+            reason: "Fallback context refresh"
+        )
+        let response = ComputerUseExecutionResponse(
+            ok: true,
+            plan: plan,
+            beforeObservation: observation,
+            afterObservation: observation,
+            results: [
+                ComputerUseActionResult(
+                    action: plan.actions[0],
+                    state: .succeeded,
+                    verified: true,
+                    message: "Observation refreshed."
+                )
+            ],
+            message: "Checking the screen again."
+        )
+
+        XCTAssertTrue(ComputerUseLoopAnalyzer.isContextOnly(plan))
+        XCTAssertFalse(ComputerUseLoopAnalyzer.executionCompletesUserIntent(response))
+    }
+
+    func testLoopAnalyzerDoesNotTreatScreenQueryAsContextOnly() {
+        let plan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Reading the screen.",
+            actions: [
+                ComputerUseAction(tool: .screenshot),
+                ComputerUseAction(tool: .ocrQuery, value: "what app am I in")
+            ],
+            risk: .readOnly,
+            requiresApproval: false,
+            supportTier: .assisted,
+            reason: "Screen query"
+        )
+
+        XCTAssertFalse(ComputerUseLoopAnalyzer.isContextOnly(plan))
+    }
+
+    func testLoopResponseEncodesTypedContract() throws {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "PadKey",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .fullySupported,
+            accessibilityElementCount: 10,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+        let plan = ComputerUsePlan(
+            type: .answer,
+            spoken: "I'm here.",
+            actions: [],
+            risk: .readOnly,
+            requiresApproval: false,
+            supportTier: .fullySupported,
+            reason: "Greeting"
+        )
+        let turn = ComputerUseLoopTurn(
+            index: 1,
+            observation: observation,
+            plan: plan,
+            state: .answered,
+            message: "I'm here."
+        )
+        let response = ComputerUseLoopResponse(
+            ok: true,
+            instruction: "hello",
+            accessMode: .approveForMe,
+            startedAt: Date(),
+            finishedAt: Date(),
+            finalState: .answered,
+            turns: [turn],
+            message: "I'm here."
+        )
+
+        let data = try JSONEncoder().encode(response)
+        let decoded = try JSONDecoder().decode(ComputerUseLoopResponse.self, from: data)
+        XCTAssertEqual(decoded, response)
+    }
+
     func testPlanSimulatorAcceptsChromeCurationHandoff() throws {
         let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
             instruction: "open two windows of Chrome, put one on the left and one on the right, go to Pinterest on the left and search for kitchen ideas, search Google for grocery stores near me on the right, then curate a list from the Pinterest results",

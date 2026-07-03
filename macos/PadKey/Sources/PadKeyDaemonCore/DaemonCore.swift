@@ -455,6 +455,107 @@ public struct ComputerUseExecutionResponse: Codable, Equatable {
     }
 }
 
+public enum ComputerUseLoopState: String, Codable, Equatable {
+    case answered
+    case succeeded
+    case needsReplan
+    case approvalRequired
+    case clarificationNeeded
+    case unsupported
+    case failed
+    case maxIterationsReached
+}
+
+public struct ComputerUseLoopTurn: Codable, Equatable {
+    public var index: Int
+    public var observation: ObservationSnapshot
+    public var plan: ComputerUsePlan
+    public var execution: ComputerUseExecutionResponse?
+    public var state: ComputerUseLoopState
+    public var message: String
+
+    public init(
+        index: Int,
+        observation: ObservationSnapshot,
+        plan: ComputerUsePlan,
+        execution: ComputerUseExecutionResponse? = nil,
+        state: ComputerUseLoopState,
+        message: String
+    ) {
+        self.index = index
+        self.observation = observation
+        self.plan = plan
+        self.execution = execution
+        self.state = state
+        self.message = message
+    }
+}
+
+public struct ComputerUseLoopResponse: Codable, Equatable {
+    public var ok: Bool
+    public var instruction: String
+    public var accessMode: PadKeyAccessModeName
+    public var startedAt: Date
+    public var finishedAt: Date
+    public var finalState: ComputerUseLoopState
+    public var turns: [ComputerUseLoopTurn]
+    public var message: String
+
+    public init(
+        ok: Bool,
+        instruction: String,
+        accessMode: PadKeyAccessModeName,
+        startedAt: Date,
+        finishedAt: Date,
+        finalState: ComputerUseLoopState,
+        turns: [ComputerUseLoopTurn],
+        message: String
+    ) {
+        self.ok = ok
+        self.instruction = instruction
+        self.accessMode = accessMode
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.finalState = finalState
+        self.turns = turns
+        self.message = message
+    }
+}
+
+public enum ComputerUseLoopAnalyzer {
+    public static let contextOnlyTools: Set<ComputerUseActionTool> = [.wait, .reobserve]
+
+    public static func isContextOnly(_ plan: ComputerUsePlan) -> Bool {
+        guard plan.type == .actionPlan || plan.type == .multiStepPlan else { return false }
+        guard !plan.actions.isEmpty else { return false }
+        return plan.actions.allSatisfy { contextOnlyTools.contains($0.tool) }
+    }
+
+    public static func executionCompletesUserIntent(_ response: ComputerUseExecutionResponse) -> Bool {
+        response.ok && !isContextOnly(response.plan)
+    }
+
+    public static func planSignature(_ plan: ComputerUsePlan) -> String {
+        [
+            plan.type.rawValue,
+            plan.actions.map(actionSignature).joined(separator: "|"),
+            plan.risk.rawValue,
+            plan.supportTier.rawValue
+        ].joined(separator: "::")
+    }
+
+    public static func actionSignature(_ action: ComputerUseAction) -> String {
+        [
+            action.tool.rawValue,
+            action.target ?? "",
+            action.text ?? "",
+            action.value ?? "",
+            action.key ?? "",
+            action.direction ?? ""
+        ].joined(separator: "::")
+    }
+}
+
 public struct ComputerUseSimulationReport: Codable, Equatable {
     public var ok: Bool
     public var verifiedActionCount: Int

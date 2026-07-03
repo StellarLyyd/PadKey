@@ -253,6 +253,21 @@ private final class PadKeyDaemon {
                 sendError(connection, status: 422, code: "RUN_FAILED", message: error.localizedDescription, origin: request.headers["origin"])
             }
 
+        case ("POST", "/loop"):
+            do {
+                let planRequest = try JSONDecoder().decode(ComputerUsePlanRequest.self, from: request.body)
+                let response = runLoop(for: planRequest)
+                appendEvent([
+                    "type": "loop",
+                    "ok": response.ok ? "true" : "false",
+                    "state": response.finalState.rawValue,
+                    "turns": "\(response.turns.count)"
+                ])
+                sendJSON(connection, status: 200, value: response, origin: request.headers["origin"])
+            } catch {
+                sendError(connection, status: 422, code: "LOOP_FAILED", message: error.localizedDescription, origin: request.headers["origin"])
+            }
+
         case ("POST", "/execute"):
             do {
                 let executionRequest = try JSONDecoder().decode(ComputerUseExecutionRequest.self, from: request.body)
@@ -788,6 +803,217 @@ private final class PadKeyDaemon {
             afterObservation: after,
             results: results,
             message: ok ? plan.spoken : (results.last?.message ?? "The plan did not complete.")
+        )
+    }
+
+    private func runLoop(for request: ComputerUsePlanRequest, maxTurns: Int = 4) -> ComputerUseLoopResponse {
+        let startedAt = Date()
+        var turns: [ComputerUseLoopTurn] = []
+        var currentObservation = observe()
+        var seenContextOnlySignatures = Set<String>()
+
+        for turnIndex in 1...maxTurns {
+            var turnRequest = request
+            turnRequest.observation = currentObservation
+
+            let plan: ComputerUsePlan
+            do {
+                plan = try self.plan(for: turnRequest)
+            } catch {
+                return ComputerUseLoopResponse(
+                    ok: false,
+                    instruction: request.instruction,
+                    accessMode: request.accessMode,
+                    startedAt: startedAt,
+                    finishedAt: Date(),
+                    finalState: .failed,
+                    turns: turns,
+                    message: error.localizedDescription
+                )
+            }
+
+            if plan.type == .answer {
+                turns.append(ComputerUseLoopTurn(
+                    index: turnIndex,
+                    observation: currentObservation,
+                    plan: plan,
+                    state: .answered,
+                    message: plan.spoken
+                ))
+                return ComputerUseLoopResponse(
+                    ok: true,
+                    instruction: request.instruction,
+                    accessMode: request.accessMode,
+                    startedAt: startedAt,
+                    finishedAt: Date(),
+                    finalState: .answered,
+                    turns: turns,
+                    message: plan.spoken
+                )
+            }
+
+            if plan.type == .clarification {
+                turns.append(ComputerUseLoopTurn(
+                    index: turnIndex,
+                    observation: currentObservation,
+                    plan: plan,
+                    state: .clarificationNeeded,
+                    message: plan.spoken
+                ))
+                return ComputerUseLoopResponse(
+                    ok: false,
+                    instruction: request.instruction,
+                    accessMode: request.accessMode,
+                    startedAt: startedAt,
+                    finishedAt: Date(),
+                    finalState: .clarificationNeeded,
+                    turns: turns,
+                    message: plan.spoken
+                )
+            }
+
+            if plan.type == .unsupported {
+                turns.append(ComputerUseLoopTurn(
+                    index: turnIndex,
+                    observation: currentObservation,
+                    plan: plan,
+                    state: .unsupported,
+                    message: plan.spoken
+                ))
+                return ComputerUseLoopResponse(
+                    ok: false,
+                    instruction: request.instruction,
+                    accessMode: request.accessMode,
+                    startedAt: startedAt,
+                    finishedAt: Date(),
+                    finalState: .unsupported,
+                    turns: turns,
+                    message: plan.spoken
+                )
+            }
+
+            if plan.requiresApproval {
+                let message = "Approval is required before PadKey can run this \(plan.risk.rawValue) plan."
+                turns.append(ComputerUseLoopTurn(
+                    index: turnIndex,
+                    observation: currentObservation,
+                    plan: plan,
+                    state: .approvalRequired,
+                    message: message
+                ))
+                return ComputerUseLoopResponse(
+                    ok: false,
+                    instruction: request.instruction,
+                    accessMode: request.accessMode,
+                    startedAt: startedAt,
+                    finishedAt: Date(),
+                    finalState: .approvalRequired,
+                    turns: turns,
+                    message: message
+                )
+            }
+
+            let planIsContextOnly = ComputerUseLoopAnalyzer.isContextOnly(plan)
+            let signature = ComputerUseLoopAnalyzer.planSignature(plan)
+            if planIsContextOnly && seenContextOnlySignatures.contains(signature) {
+                let message = "PadKey re-observed the screen but did not produce an actionable plan."
+                turns.append(ComputerUseLoopTurn(
+                    index: turnIndex,
+                    observation: currentObservation,
+                    plan: plan,
+                    state: .maxIterationsReached,
+                    message: message
+                ))
+                return ComputerUseLoopResponse(
+                    ok: false,
+                    instruction: request.instruction,
+                    accessMode: request.accessMode,
+                    startedAt: startedAt,
+                    finishedAt: Date(),
+                    finalState: .maxIterationsReached,
+                    turns: turns,
+                    message: message
+                )
+            }
+            if planIsContextOnly {
+                seenContextOnlySignatures.insert(signature)
+            }
+
+            let execution = execute(
+                plan: plan,
+                approvalGranted: false,
+                before: currentObservation,
+                instruction: request.instruction,
+                accessMode: request.accessMode
+            )
+            currentObservation = execution.afterObservation
+
+            if ComputerUseLoopAnalyzer.executionCompletesUserIntent(execution) {
+                turns.append(ComputerUseLoopTurn(
+                    index: turnIndex,
+                    observation: execution.beforeObservation,
+                    plan: plan,
+                    execution: execution,
+                    state: .succeeded,
+                    message: execution.message
+                ))
+                return ComputerUseLoopResponse(
+                    ok: true,
+                    instruction: request.instruction,
+                    accessMode: request.accessMode,
+                    startedAt: startedAt,
+                    finishedAt: Date(),
+                    finalState: .succeeded,
+                    turns: turns,
+                    message: execution.message
+                )
+            }
+
+            if execution.ok && planIsContextOnly {
+                turns.append(ComputerUseLoopTurn(
+                    index: turnIndex,
+                    observation: execution.beforeObservation,
+                    plan: plan,
+                    execution: execution,
+                    state: .needsReplan,
+                    message: "Observation refreshed; PadKey still needs an actionable plan."
+                ))
+                continue
+            }
+
+            let state: ComputerUseLoopState = execution.message.lowercased().contains("approval is required")
+                ? .approvalRequired
+                : .failed
+            turns.append(ComputerUseLoopTurn(
+                index: turnIndex,
+                observation: execution.beforeObservation,
+                plan: plan,
+                execution: execution,
+                state: state,
+                message: execution.message
+            ))
+            return ComputerUseLoopResponse(
+                ok: false,
+                instruction: request.instruction,
+                accessMode: request.accessMode,
+                startedAt: startedAt,
+                finishedAt: Date(),
+                finalState: state,
+                turns: turns,
+                message: execution.message
+            )
+        }
+
+        let message = turns.last?.message ?? "PadKey reached the loop limit without completing the instruction."
+        return ComputerUseLoopResponse(
+            ok: false,
+            instruction: request.instruction,
+            accessMode: request.accessMode,
+            startedAt: startedAt,
+            finishedAt: Date(),
+            finalState: .maxIterationsReached,
+            turns: turns,
+            message: message
         )
     }
 

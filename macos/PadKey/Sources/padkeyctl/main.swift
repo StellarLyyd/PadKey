@@ -18,8 +18,9 @@ private enum CLIError: LocalizedError {
               padkeyctl request-accessibility
               padkeyctl plan [--ask|--approve|--full] <instruction>
               padkeyctl run [--ask|--approve|--full] <instruction>
+              padkeyctl loop [--ask|--approve|--full] <instruction>
               padkeyctl inject [--ask|--approve|--full] <instruction>
-              padkeyctl eval-run [--stress] [--simulate] [--live] [--include-disruptive] [--ask|--approve|--full]
+              padkeyctl eval-run [--stress] [--simulate] [--live] [--loop] [--include-disruptive] [--ask|--approve|--full]
             """
         case .daemonUnavailable(let message):
             return "padkeyd is unavailable: \(message)"
@@ -59,6 +60,8 @@ private final class PadKeyCtl {
             try plan(arguments: Array(arguments.dropFirst()))
         case "run":
             try runInstruction(arguments: Array(arguments.dropFirst()))
+        case "loop":
+            try loopInstruction(arguments: Array(arguments.dropFirst()))
         case "inject":
             try runInstruction(arguments: Array(arguments.dropFirst()))
         case "eval-run":
@@ -112,12 +115,34 @@ private final class PadKeyCtl {
         print(try request(method: "POST", path: "/run", body: body))
     }
 
+    private func loopInstruction(arguments: [String]) throws {
+        var mode: PadKeyAccessModeName = .approveForMe
+        var words: [String] = []
+        for argument in arguments {
+            switch argument {
+            case "--ask":
+                mode = .askForApproval
+            case "--approve":
+                mode = .approveForMe
+            case "--full":
+                mode = .fullAccess
+            default:
+                words.append(argument)
+            }
+        }
+        let instruction = words.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !instruction.isEmpty else { throw CLIError.usage }
+        let body = try JSONEncoder().encode(ComputerUsePlanRequest(instruction: instruction, accessMode: mode))
+        print(try request(method: "POST", path: "/loop", body: body))
+    }
+
     private func runProbeSuite(arguments: [String]) throws {
         var mode: PadKeyAccessModeName = .approveForMe
         var live = false
         var includeDisruptive = false
         var stress = false
         var simulate = false
+        var loop = false
         for argument in arguments {
             switch argument {
             case "--ask":
@@ -134,6 +159,8 @@ private final class PadKeyCtl {
                 stress = true
             case "--simulate":
                 simulate = true
+            case "--loop":
+                loop = true
             default:
                 throw CLIError.usage
             }
@@ -145,18 +172,22 @@ private final class PadKeyCtl {
         if simulate && live {
             throw CLIError.badResponse("Simulated eval is planner-only. Run padkeyctl eval-run --simulate without --live.")
         }
+        if simulate && loop {
+            throw CLIError.badResponse("Loop eval executes the bounded observe-plan-act loop. Run padkeyctl eval-run --loop without --simulate.")
+        }
 
         let probes = stress ? stressProbeCases : builtinProbeCases
         let results = probes.map { probe in
-            if live, probe.isDisruptive, !includeDisruptive {
-                return skippedProbe(probe, live: live)
+            if (live || loop), probe.isDisruptive, !includeDisruptive {
+                return skippedProbe(probe, live: live || loop)
             }
-            return runProbe(probe, mode: mode, live: live, simulate: simulate)
+            return runProbe(probe, mode: mode, live: live, loop: loop, simulate: simulate)
         }
         let report = ProbeReport(
             generatedAt: Date(),
             accessMode: mode,
-            live: live,
+            live: live || loop,
+            loop: loop,
             includeDisruptive: includeDisruptive,
             stress: stress,
             simulate: simulate,
@@ -187,18 +218,47 @@ private final class PadKeyCtl {
             actionTools: [],
             risk: nil,
             requiresApproval: nil,
+            loopFinalState: nil,
             simulationFailures: []
         )
     }
 
-    private func runProbe(_ probe: ProbeCase, mode: PadKeyAccessModeName, live: Bool, simulate: Bool) -> ProbeResult {
+    private func runProbe(_ probe: ProbeCase, mode: PadKeyAccessModeName, live: Bool, loop: Bool, simulate: Bool) -> ProbeResult {
         do {
             let body = try JSONEncoder().encode(ComputerUsePlanRequest(instruction: probe.instruction, accessMode: mode))
-            let path = live ? "/run" : "/plan"
+            let path = loop ? "/loop" : (live ? "/run" : "/plan")
             let data = try requestData(method: "POST", path: path, body: body)
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
-            if live {
+            if loop {
+                let response = try decoder.decode(ComputerUseLoopResponse.self, from: data)
+                let plan = response.turns.first?.plan
+                var assertionFailures = plan.map { planAssertionFailures(for: probe, plan: $0) } ?? ["loop returned no plan turns"]
+                if let expected = probe.expectedLoopFinalState {
+                    if response.finalState != expected {
+                        assertionFailures.append("expected loop finalState \(expected.rawValue), got \(response.finalState.rawValue)")
+                    }
+                } else if !response.ok {
+                    assertionFailures.append("loop ended \(response.finalState.rawValue): \(response.message)")
+                }
+                let simulationFailures: [String] = []
+                return ProbeResult(
+                    id: probe.id,
+                    instruction: probe.instruction,
+                    live: true,
+                    skipped: false,
+                    ok: assertionFailures.isEmpty && simulationFailures.isEmpty,
+                    knownGap: probe.knownGapDescription != nil,
+                    message: resultMessage(base: response.message, assertionFailures: assertionFailures, simulationFailures: simulationFailures),
+                    assertionFailures: assertionFailures,
+                    planType: plan?.type,
+                    actionTools: plan?.actions.map(\.tool) ?? [],
+                    risk: plan?.risk,
+                    requiresApproval: plan?.requiresApproval,
+                    loopFinalState: response.finalState,
+                    simulationFailures: simulationFailures
+                )
+            } else if live {
                 let response = try decoder.decode(ComputerUseExecutionResponse.self, from: data)
                 let assertionFailures = planAssertionFailures(for: probe, plan: response.plan)
                 let simulationFailures: [String] = simulate ? ComputerUsePlanSimulator.verify(response.plan).failures : []
@@ -215,6 +275,7 @@ private final class PadKeyCtl {
                     actionTools: response.plan.actions.map(\.tool),
                     risk: response.plan.risk,
                     requiresApproval: response.plan.requiresApproval,
+                    loopFinalState: nil,
                     simulationFailures: simulationFailures
                 )
             } else {
@@ -234,6 +295,7 @@ private final class PadKeyCtl {
                     actionTools: plan.actions.map(\.tool),
                     risk: plan.risk,
                     requiresApproval: plan.requiresApproval,
+                    loopFinalState: nil,
                     simulationFailures: simulationFailures
                 )
             }
@@ -251,6 +313,7 @@ private final class PadKeyCtl {
                 actionTools: [],
                 risk: nil,
                 requiresApproval: nil,
+                loopFinalState: nil,
                 simulationFailures: []
             )
         }
@@ -338,6 +401,7 @@ private struct ProbeCase {
     var expectedActionTools: [ComputerUseActionTool]? = nil
     var expectedRisk: ComputerUseRisk? = nil
     var expectedRequiresApproval: Bool? = nil
+    var expectedLoopFinalState: ComputerUseLoopState? = nil
     var expectedValueFragments: [String] = []
     var knownGapDescription: String? = nil
 }
@@ -346,6 +410,7 @@ private struct ProbeReport: Codable {
     var generatedAt: Date
     var accessMode: PadKeyAccessModeName
     var live: Bool
+    var loop: Bool
     var includeDisruptive: Bool
     var stress: Bool
     var simulate: Bool
@@ -369,6 +434,7 @@ private struct ProbeResult: Codable {
     var actionTools: [ComputerUseActionTool]
     var risk: ComputerUseRisk?
     var requiresApproval: Bool?
+    var loopFinalState: ComputerUseLoopState?
     var simulationFailures: [String]
 }
 
@@ -480,9 +546,11 @@ private let builtinProbeCases: [ProbeCase] = [
     .init(
         id: "invisible-control",
         instruction: "click the invisible button",
+        isDisruptive: false,
         expectedPlanType: .multiStepPlan,
         expectedActionTools: [.reobserve],
-        expectedRisk: .readOnly
+        expectedRisk: .readOnly,
+        expectedLoopFinalState: .maxIterationsReached
     )
 ]
 
