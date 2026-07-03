@@ -426,6 +426,22 @@ private let builtinProbeCases: [ProbeCase] = [
         expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
     ),
     .init(
+        id: "chrome-side-by-side-speech-variant",
+        instruction: "um open up two Chrome windows side by side, make them equal halves, put YouTube on the left and Google grocery stores near me on the right",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
+    ),
+    .init(
+        id: "chrome-split-pinterest-list-variant",
+        instruction: "split Chrome into left and right halves, go to Pinterest.com for kitchen storage ideas on the left, and on the right search nearby grocery stores, then pull together a list from Pinterest",
+        expectedPlanType: .multiStepPlan,
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent],
+        expectedRisk: .internet,
+        expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "kitchen%20storage%20ideas", "rightHalf", "nearby%20grocery%20stores", "Pinterest results for kitchen storage ideas"]
+    ),
+    .init(
         id: "invisible-control",
         instruction: "click the invisible button",
         expectedPlanType: .actionPlan,

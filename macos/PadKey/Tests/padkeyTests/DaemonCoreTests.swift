@@ -269,6 +269,53 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertFalse(plan.spoken.lowercased().contains("still needs"))
     }
 
+    func testChromeWorkspaceHandlesSideBySideSpeechVariant() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "um open up two Chrome windows side by side, make them equal halves, put YouTube on the left and Google grocery stores near me on the right",
+            accessMode: .fullAccess,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "PadKey",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .fullySupported,
+                accessibilityElementCount: 10,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.type, .multiStepPlan)
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL])
+        XCTAssertEqual(plan.actions[4].value, "https://www.youtube.com")
+        XCTAssertEqual(plan.actions[8].value, "https://www.google.com/search?q=grocery%20stores%20near%20me")
+    }
+
+    func testChromeWorkspaceHandlesSplitPinterestListVariant() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "split Chrome into left and right halves, go to Pinterest.com for kitchen storage ideas on the left, and on the right search nearby grocery stores, then pull together a list from Pinterest",
+            accessMode: .fullAccess,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "PadKey",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .fullySupported,
+                accessibilityElementCount: 10,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.type, .multiStepPlan)
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent])
+        XCTAssertEqual(plan.actions[4].value, "https://www.pinterest.com/search/pins/?q=kitchen%20storage%20ideas")
+        XCTAssertEqual(plan.actions[8].value, "https://www.google.com/search?q=nearby%20grocery%20stores")
+        XCTAssertEqual(plan.actions.last?.value, "Pinterest results for kitchen storage ideas")
+    }
+
     func testCurateVisibleContentIsReadOnlyAndAllowedWithoutAppControl() throws {
         let actions = [ComputerUseAction(tool: .curateVisibleContent, value: "visible results")]
         let risk = ProductionSafetyPolicy.risk(for: "curate what is visible", actions: actions)

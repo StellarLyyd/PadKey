@@ -648,10 +648,11 @@ public enum DeterministicPlanningGateway {
             spoken = "Hey, I am here. Tell me what you want to do on this Mac."
             reason = "Deterministic greeting response"
         } else if isChromeWorkspaceInstruction(lowerCommand) {
+            let wantsCuration = wantsVisibleCuration(lowerCommand)
             tier = .fullySupported
             actions = chromeWorkspaceActions(for: lowerCommand)
             type = .multiStepPlan
-            spoken = lowerCommand.contains("curate") || lowerCommand.contains("curated")
+            spoken = wantsCuration
                 ? "Setting up the Chrome workspace, then curating from the visible results."
                 : "Setting up the Chrome workspace."
             reason = "Deterministic browser workspace plan"
@@ -762,19 +763,29 @@ public enum DeterministicPlanningGateway {
     }
 
     private static func isChromeWorkspaceInstruction(_ lower: String) -> Bool {
-        lower.contains("chrome")
-            && (lower.contains("two window") || lower.contains("2 window") || lower.contains("split"))
-            && lower.contains("left")
-            && lower.contains("right")
+        let command = lower.replacingOccurrences(of: "-", with: " ")
+        let asksForChrome = command.contains("chrome")
+        let asksForMultipleWindows =
+            command.range(
+                of: #"\b(two|2|pair of|couple of)\b.{0,36}\bwindows?\b"#,
+                options: .regularExpression
+            ) != nil
+            || command.contains("split chrome")
+            || command.contains("chrome split")
+        let describesPlacement =
+            (command.contains("left") && command.contains("right"))
+            || command.contains("side by side")
+            || command.contains("equal halves")
+            || command.contains("equal half")
+            || command.contains("split screen")
+        return asksForChrome && asksForMultipleWindows && describesPlacement
     }
 
     private static func chromeWorkspaceActions(for lower: String) -> [ComputerUseAction] {
-        let rightQuery = lower.contains("grocery stores near me")
-            ? "grocery stores near me"
-            : extractedSearchQuery(from: lower) ?? "grocery stores near me"
+        let rightQuery = rightSearchQuery(in: lower)
         let leftURL: String
         if lower.contains("pinterest") {
-            let pinterestQuery = extractedSearchQuery(after: "pinterest", in: lower) ?? "ideas"
+            let pinterestQuery = pinterestSearchQuery(in: lower) ?? "ideas"
             leftURL = "https://www.pinterest.com/search/pins/?q=\(percentEncoded(pinterestQuery))"
         } else {
             leftURL = "https://www.youtube.com"
@@ -793,9 +804,9 @@ public enum DeterministicPlanningGateway {
             ComputerUseAction(tool: .openURL, value: rightURL)
         ]
 
-        if lower.contains("curate") || lower.contains("curated") || lower.contains("curation") {
+        if wantsVisibleCuration(lower) {
             let context = lower.contains("pinterest")
-                ? "Pinterest results for \(extractedSearchQuery(after: "pinterest", in: lower) ?? "visible results")"
+                ? "Pinterest results for \(pinterestSearchQuery(in: lower) ?? "visible results")"
                 : "visible results"
             actions.append(contentsOf: [
                 ComputerUseAction(tool: .wait),
@@ -809,17 +820,98 @@ public enum DeterministicPlanningGateway {
     }
 
     private static func extractedSearchQuery(from lower: String) -> String? {
-        guard let range = lower.range(of: "search for ") else { return nil }
-        let raw = String(lower[range.upperBound...])
-            .replacingOccurrences(of: #"[,.;].*$"#, with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? nil : raw
+        let patterns = [
+            #"search\s+google\s+for\s+([^,.;]+)"#,
+            #"search\s+for\s+([^,.;]+)"#,
+            #"search\s+google\s+([^,.;]+)"#,
+            #"search\s+([^,.;]+)"#,
+            #"look\s+up\s+([^,.;]+)"#,
+            #"look\s+for\s+([^,.;]+)"#,
+            #"find\s+([^,.;]+)"#
+        ]
+        return patterns
+            .compactMap { firstCaptureWithLocation(pattern: $0, in: lower) }
+            .sorted { lhs, rhs in
+                if lhs.location == rhs.location { return lhs.raw.count < rhs.raw.count }
+                return lhs.location < rhs.location
+            }
+            .lazy
+            .compactMap { cleanedSearchQuery($0.raw) }
+            .first
     }
 
     private static func extractedSearchQuery(after marker: String, in lower: String) -> String? {
         guard let markerRange = lower.range(of: marker) else { return nil }
         let suffix = String(lower[markerRange.upperBound...])
         return extractedSearchQuery(from: suffix)
+    }
+
+    private static func rightSearchQuery(in lower: String) -> String {
+        if lower.contains("grocery stores near me") {
+            return "grocery stores near me"
+        }
+        if lower.contains("nearby grocery stores") {
+            return "nearby grocery stores"
+        }
+        if let query = extractedSearchQuery(after: "google", in: lower) {
+            return query
+        }
+        if let raw = firstCapture(pattern: #"google\s+([^,.;]+)"#, in: lower),
+           let cleaned = cleanedSearchQuery(raw) {
+            return cleaned
+        }
+        return extractedSearchQuery(from: lower) ?? "grocery stores near me"
+    }
+
+    private static func pinterestSearchQuery(in lower: String) -> String? {
+        firstCapture(pattern: #"pinterest(?:\.com)?\s+(?:for|about)\s+([^,.;]+)"#, in: lower).flatMap(cleanedSearchQuery)
+            ?? extractedSearchQuery(after: "pinterest.com", in: lower)
+            ?? extractedSearchQuery(after: "pinterest", in: lower)
+    }
+
+    private static func wantsVisibleCuration(_ lower: String) -> Bool {
+        let command = lower.replacingOccurrences(of: "-", with: " ")
+        return command.contains("curate")
+            || command.contains("curated")
+            || command.contains("curation")
+            || command.contains("pull together a list")
+            || command.contains("put together a list")
+            || command.contains("make a list")
+            || command.contains("give me a list")
+            || command.contains("summarize the results")
+            || command.contains("read back")
+    }
+
+    private static func cleanedSearchQuery(_ raw: String) -> String? {
+        var query = raw
+            .replacingOccurrences(of: #"\b(on|in)\s+the\s+(left|right)(\s+(side|window))?.*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\b(?:and\s+)?then\b.*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\band\s+(curate|pull|put|make|give|summarize|read)\b.*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\bfrom\s+the\s+(pinterest|google)\s+results.*$"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        query = query
+            .replacingOccurrences(of: #"^(for|about|to)\s+"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty ? nil : query
+    }
+
+    private static func firstCapture(pattern: String, in value: String) -> String? {
+        firstCaptureWithLocation(pattern: pattern, in: value)?.raw
+    }
+
+    private static func firstCaptureWithLocation(pattern: String, in value: String) -> (raw: String, location: Int)? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+        let nsValue = value as NSString
+        let range = NSRange(location: 0, length: nsValue.length)
+        guard let match = regex.firstMatch(in: value, options: [], range: range),
+              match.numberOfRanges > 1,
+              match.range(at: 1).location != NSNotFound
+        else {
+            return nil
+        }
+        return (nsValue.substring(with: match.range(at: 1)), match.range.location)
     }
 
     private static func percentEncoded(_ value: String) -> String {
