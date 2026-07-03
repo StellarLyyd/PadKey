@@ -1203,47 +1203,23 @@ private final class PadKeyDaemon {
     }
 
     private func frame(forPlacement placement: String, near window: AXUIElement?) -> CGRect? {
-        guard let screen = preferredControlScreen() ?? NSScreen.main ?? screen(containing: window) ?? NSScreen.screens.first else { return nil }
-        let visible = accessibilityFrame(for: screen.visibleFrame)
-        let halfWidth = floor(visible.width / 2)
-        switch normalizeAppName(placement) {
-        case "left", "left half", "lefthalf":
-            return CGRect(x: visible.minX, y: visible.minY, width: halfWidth, height: visible.height)
-        case "right", "right half", "righthalf":
-            return CGRect(x: visible.minX + halfWidth, y: visible.minY, width: visible.width - halfWidth, height: visible.height)
-        case "full", "full screen", "fullscreen":
-            return visible
-        default:
-            return nil
-        }
+        PadKeyWindowPlacementPlanner.targetFrame(
+            for: placement,
+            displays: displaySnapshots(),
+            requestedDisplayName: ProcessInfo.processInfo.environment["PADKEY_CONTROL_DISPLAY"]
+        )?.cgRect
     }
 
-    private func preferredControlScreen() -> NSScreen? {
-        if let requested = ProcessInfo.processInfo.environment["PADKEY_CONTROL_DISPLAY"]?.nilIfBlank {
-            let normalizedRequest = normalizeAppName(requested)
-            return NSScreen.screens.first { normalizeAppName($0.localizedName).contains(normalizedRequest) }
+    private func displaySnapshots() -> [PadKeyDisplaySnapshot] {
+        NSScreen.screens.map { screen in
+            let normalizedName = normalizeAppName(screen.localizedName)
+            return PadKeyDisplaySnapshot(
+                name: screen.localizedName,
+                frame: PadKeyRect(screen.frame),
+                visibleFrame: PadKeyRect(screen.visibleFrame),
+                isBuiltIn: normalizedName.contains("built in") || normalizedName.contains("built in retina")
+            )
         }
-        if let builtIn = NSScreen.screens.first(where: { normalizeAppName($0.localizedName).contains("built in") }) {
-            return builtIn
-        }
-        if let originScreen = NSScreen.screens.first(where: { $0.frame.minX == 0 && $0.frame.minY == 0 }) {
-            return originScreen
-        }
-        return NSScreen.screens.min {
-            ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height)
-        }
-    }
-
-    private func accessibilityFrame(for appKitFrame: CGRect) -> CGRect {
-        let referenceMaxY = NSScreen.screens.first(where: { $0.frame.minX == 0 && $0.frame.minY == 0 })?.frame.maxY
-            ?? NSScreen.main?.frame.maxY
-            ?? appKitFrame.maxY
-        return CGRect(
-            x: appKitFrame.minX,
-            y: referenceMaxY - appKitFrame.maxY,
-            width: appKitFrame.width,
-            height: appKitFrame.height
-        )
     }
 
     private func screen(containing window: AXUIElement?) -> NSScreen? {

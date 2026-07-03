@@ -180,6 +180,80 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertFalse(plan.requiresApproval)
     }
 
+    func testWindowPlacementPrefersBuiltInDisplayOverExternalDisplay() {
+        let displays = [
+            PadKeyDisplaySnapshot(
+                name: "Built-in Retina Display",
+                frame: PadKeyRect(x: 0, y: 0, width: 1470, height: 956),
+                visibleFrame: PadKeyRect(x: 0, y: 74, width: 1470, height: 849),
+                isBuiltIn: true
+            ),
+            PadKeyDisplaySnapshot(
+                name: "Studio Display",
+                frame: PadKeyRect(x: 1470, y: 291, width: 1920, height: 1080),
+                visibleFrame: PadKeyRect(x: 1470, y: 291, width: 1920, height: 1080),
+                isBuiltIn: false
+            )
+        ]
+
+        let left = PadKeyWindowPlacementPlanner.targetFrame(for: "leftHalf", displays: displays)
+        let right = PadKeyWindowPlacementPlanner.targetFrame(for: "rightHalf", displays: displays)
+
+        XCTAssertEqual(left, PadKeyRect(x: 0, y: 33, width: 735, height: 849))
+        XCTAssertEqual(right, PadKeyRect(x: 735, y: 33, width: 735, height: 849))
+    }
+
+    func testWindowPlacementCanTargetNamedExternalDisplayWhenExplicitlyRequested() {
+        let displays = [
+            PadKeyDisplaySnapshot(
+                name: "Built-in Retina Display",
+                frame: PadKeyRect(x: 0, y: 0, width: 1470, height: 956),
+                visibleFrame: PadKeyRect(x: 0, y: 74, width: 1470, height: 849),
+                isBuiltIn: true
+            ),
+            PadKeyDisplaySnapshot(
+                name: "Studio Display",
+                frame: PadKeyRect(x: 1470, y: 291, width: 1920, height: 1080),
+                visibleFrame: PadKeyRect(x: 1470, y: 291, width: 1920, height: 1080),
+                isBuiltIn: false
+            )
+        ]
+
+        let left = PadKeyWindowPlacementPlanner.targetFrame(
+            for: "leftHalf",
+            displays: displays,
+            requestedDisplayName: "studio"
+        )
+
+        XCTAssertEqual(left, PadKeyRect(x: 1470, y: -415, width: 960, height: 1080))
+    }
+
+    func testAccessibilityFrameConversionUsesOriginDisplayAsReference() {
+        let displays = [
+            PadKeyDisplaySnapshot(
+                name: "Built-in Retina Display",
+                frame: PadKeyRect(x: 0, y: 0, width: 1470, height: 956),
+                visibleFrame: PadKeyRect(x: 0, y: 74, width: 1470, height: 849),
+                isBuiltIn: true
+            ),
+            PadKeyDisplaySnapshot(
+                name: "Studio Display",
+                frame: PadKeyRect(x: 1470, y: 291, width: 1920, height: 1080),
+                visibleFrame: PadKeyRect(x: 1470, y: 291, width: 1920, height: 1080),
+                isBuiltIn: false
+            )
+        ]
+
+        let referenceMaxY = PadKeyWindowPlacementPlanner.accessibilityReferenceMaxY(from: displays)
+        let converted = PadKeyWindowPlacementPlanner.accessibilityFrame(
+            for: displays[1].visibleFrame,
+            referenceMaxY: referenceMaxY
+        )
+
+        XCTAssertEqual(referenceMaxY, 956)
+        XCTAssertEqual(converted, PadKeyRect(x: 1470, y: -415, width: 1920, height: 1080))
+    }
+
     func testExecutionResponseEncodesTypedContract() throws {
         let observation = ObservationSnapshot(
             capturedAt: Date(),

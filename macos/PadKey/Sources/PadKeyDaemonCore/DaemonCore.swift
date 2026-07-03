@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public enum PadKeyDaemonState: String, Codable, Equatable {
@@ -193,6 +194,130 @@ public struct ObservationSnapshot: Codable, Equatable {
         self.focusedElementDescription = focusedElementDescription
         self.screenRecordingGranted = screenRecordingGranted
         self.ocrSummary = ocrSummary
+    }
+}
+
+public struct PadKeyRect: Codable, Equatable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    public init(_ rect: CGRect) {
+        self.init(
+            x: Double(rect.origin.x),
+            y: Double(rect.origin.y),
+            width: Double(rect.size.width),
+            height: Double(rect.size.height)
+        )
+    }
+
+    public var cgRect: CGRect {
+        CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    public var minX: Double { x }
+    public var minY: Double { y }
+    public var maxX: Double { x + width }
+    public var maxY: Double { y + height }
+}
+
+public struct PadKeyDisplaySnapshot: Codable, Equatable {
+    public var name: String
+    public var frame: PadKeyRect
+    public var visibleFrame: PadKeyRect
+    public var isBuiltIn: Bool
+
+    public init(name: String, frame: PadKeyRect, visibleFrame: PadKeyRect, isBuiltIn: Bool) {
+        self.name = name
+        self.frame = frame
+        self.visibleFrame = visibleFrame
+        self.isBuiltIn = isBuiltIn
+    }
+}
+
+public enum PadKeyWindowPlacementPlanner {
+    public static func preferredDisplay(
+        from displays: [PadKeyDisplaySnapshot],
+        requestedName: String? = nil
+    ) -> PadKeyDisplaySnapshot? {
+        if let requested = requestedName?.trimmingCharacters(in: .whitespacesAndNewlines), !requested.isEmpty {
+            let normalized = normalizedDisplayName(requested)
+            if let match = displays.first(where: { normalizedDisplayName($0.name).contains(normalized) }) {
+                return match
+            }
+        }
+        if let builtIn = displays.first(where: \.isBuiltIn) {
+            return builtIn
+        }
+        if let originDisplay = displays.first(where: { $0.frame.minX == 0 && $0.frame.minY == 0 }) {
+            return originDisplay
+        }
+        return displays.min { lhs, rhs in
+            lhs.frame.width * lhs.frame.height < rhs.frame.width * rhs.frame.height
+        }
+    }
+
+    public static func targetFrame(
+        for placement: String,
+        displays: [PadKeyDisplaySnapshot],
+        requestedDisplayName: String? = nil
+    ) -> PadKeyRect? {
+        guard let display = preferredDisplay(from: displays, requestedName: requestedDisplayName) else {
+            return nil
+        }
+        let visible = accessibilityFrame(
+            for: display.visibleFrame,
+            referenceMaxY: accessibilityReferenceMaxY(from: displays)
+        )
+        let halfWidth = floor(visible.width / 2)
+        switch normalizedPlacement(placement) {
+        case "left", "lefthalf":
+            return PadKeyRect(x: visible.minX, y: visible.minY, width: halfWidth, height: visible.height)
+        case "right", "righthalf":
+            return PadKeyRect(x: visible.minX + halfWidth, y: visible.minY, width: visible.width - halfWidth, height: visible.height)
+        case "full", "fullscreen":
+            return visible
+        default:
+            return nil
+        }
+    }
+
+    public static func accessibilityFrame(
+        for appKitFrame: PadKeyRect,
+        referenceMaxY: Double
+    ) -> PadKeyRect {
+        PadKeyRect(
+            x: appKitFrame.minX,
+            y: referenceMaxY - appKitFrame.maxY,
+            width: appKitFrame.width,
+            height: appKitFrame.height
+        )
+    }
+
+    public static func accessibilityReferenceMaxY(from displays: [PadKeyDisplaySnapshot]) -> Double {
+        displays.first(where: { $0.frame.minX == 0 && $0.frame.minY == 0 })?.frame.maxY
+            ?? displays.first?.frame.maxY
+            ?? 0
+    }
+
+    private static func normalizedDisplayName(_ value: String) -> String {
+        value
+            .lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "", options: .regularExpression)
+    }
+
+    private static func normalizedPlacement(_ value: String) -> String {
+        value
+            .lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "", options: .regularExpression)
     }
 }
 
