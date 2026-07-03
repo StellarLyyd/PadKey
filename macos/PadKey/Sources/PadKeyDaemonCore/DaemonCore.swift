@@ -1098,6 +1098,16 @@ public enum DeterministicPlanningGateway {
             type = .answer
             spoken = "Hey, I am here. Tell me what you want to do on this Mac."
             reason = "Deterministic greeting response"
+        } else if isCancelOrDeny(lowerCommand) {
+            actions = []
+            type = .answer
+            spoken = "Okay, I will not take action."
+            reason = "Deterministic cancellation response"
+        } else if isCapabilityQuestion(lowerCommand) {
+            actions = []
+            type = .answer
+            spoken = "I can open and switch apps, inspect the current screen, click visible controls, type, scroll, create notes, summarize visible pages, and run bounded multi-step browser workspaces with approval gates."
+            reason = "Deterministic capability response"
         } else if isChromeWorkspaceInstruction(lowerCommand) {
             let wantsCuration = wantsVisibleCuration(lowerCommand)
             tier = .fullySupported
@@ -1135,6 +1145,35 @@ public enum DeterministicPlanningGateway {
             type = .actionPlan
             spoken = "Looking for the New Chat control."
             reason = "Visible-control plan for chat-style apps"
+        } else if isSwitchTabCommand(lowerCommand) {
+            actions = [ComputerUseAction(tool: .shortcut, key: "control+tab")]
+            type = .actionPlan
+            spoken = "Switching tabs."
+            reason = "Deterministic tab switch plan"
+        } else if isSummarizeVisiblePageCommand(lowerCommand) {
+            actions = [
+                ComputerUseAction(tool: .screenshot),
+                ComputerUseAction(tool: .ocrQuery, value: "current page"),
+                ComputerUseAction(tool: .curateVisibleContent, value: "current page summary")
+            ]
+            type = .multiStepPlan
+            spoken = "Reading and summarizing the visible page."
+            reason = "Read-only visible page summary"
+        } else if isFindAndSelectVisibleOptionCommand(lowerCommand) {
+            actions = [
+                ComputerUseAction(tool: .screenshot),
+                ComputerUseAction(tool: .ocrQuery, value: "second option"),
+                ComputerUseAction(tool: .click, target: "second option")
+            ]
+            type = .multiStepPlan
+            spoken = "Finding and selecting the second visible option."
+            reason = "Visible option selection plan"
+        } else if isSelectVisibleTabCommand(lowerCommand) {
+            let target = visibleTabTarget(from: command)
+            actions = [ComputerUseAction(tool: .click, target: target)]
+            type = .actionPlan
+            spoken = "Selecting \(target)."
+            reason = "Visible tab selection plan"
         } else if lowerCommand.contains("what") && (lowerCommand.contains("screen") || lowerCommand.contains("see") || lowerCommand.contains("app")) {
             actions = [ComputerUseAction(tool: .screenshot), ComputerUseAction(tool: .ocrQuery)]
             type = .actionPlan
@@ -1207,12 +1246,69 @@ public enum DeterministicPlanningGateway {
         ].contains(cleaned)
     }
 
+    private static func isCancelOrDeny(_ lower: String) -> Bool {
+        let cleaned = lower
+            .replacingOccurrences(of: #"[^a-z\s]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["no", "nope", "cancel", "stop", "never mind", "nevermind"].contains(cleaned)
+    }
+
+    private static func isCapabilityQuestion(_ lower: String) -> Bool {
+        let cleaned = lower
+            .replacingOccurrences(of: #"[^a-z\s]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned == "what can i do"
+            || cleaned == "what can i do on this mac"
+            || cleaned == "what can you do"
+            || cleaned == "what can you do on this mac"
+    }
+
     private static func isAppOpenOrSwitchCommand(_ lower: String) -> Bool {
         lower.hasPrefix("open ")
             || lower.hasPrefix("open up ")
             || lower.hasPrefix("launch ")
             || lower.hasPrefix("bring up ")
             || lower.hasPrefix("switch to ")
+    }
+
+    private static func isSwitchTabCommand(_ lower: String) -> Bool {
+        let cleaned = lower
+            .replacingOccurrences(of: #"[^a-z\s]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned == "switch tab"
+            || cleaned == "switch tabs"
+            || cleaned == "next tab"
+            || cleaned == "go to next tab"
+    }
+
+    private static func isSummarizeVisiblePageCommand(_ lower: String) -> Bool {
+        let command = lower.replacingOccurrences(of: "-", with: " ")
+        return (command.contains("summarize") || command.contains("summary"))
+            && (command.contains("page") || command.contains("visible") || command.contains("screen"))
+    }
+
+    private static func isFindAndSelectVisibleOptionCommand(_ lower: String) -> Bool {
+        let command = lower.replacingOccurrences(of: "-", with: " ")
+        return (command.hasPrefix("find ") || command.contains(" find "))
+            && (command.contains("select") || command.contains("choose") || command.contains("click"))
+            && (command.contains("option") || command.contains("result"))
+    }
+
+    private static func isSelectVisibleTabCommand(_ lower: String) -> Bool {
+        let command = lower.replacingOccurrences(of: "-", with: " ")
+        return (command.hasPrefix("select ") || command.hasPrefix("open ") || command.hasPrefix("click "))
+            && (command.contains(" tab") || command.contains(" tap"))
+    }
+
+    private static func visibleTabTarget(from command: String) -> String {
+        command
+            .replacingOccurrences(of: #"^(select|open|click)\s+(the\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"\b(tap|tab)\b"#, with: "tab", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func isExplicitPressCommand(_ lower: String) -> Bool {

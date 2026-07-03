@@ -166,6 +166,70 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(wakePhrase.risk, .readOnly)
     }
 
+    func testDeterministicPlannerHandlesHistoryReplayPhrases() throws {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "Codex",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .assisted,
+            accessibilityElementCount: 100,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+
+        let cancel = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "No",
+            accessMode: .fullAccess,
+            observation: observation
+        ))
+        let capability = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "What can I do on this Mac",
+            accessMode: .fullAccess,
+            observation: observation
+        ))
+        let switchTab = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "Switch tab",
+            accessMode: .fullAccess,
+            observation: observation
+        ))
+        let explorerTab = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "Select the Explorer tap",
+            accessMode: .fullAccess,
+            observation: observation
+        ))
+        let summary = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "Summarize this page",
+            accessMode: .fullAccess,
+            observation: observation
+        ))
+        let secondOption = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "Find the second option on this page and select it",
+            accessMode: .fullAccess,
+            observation: observation
+        ))
+
+        XCTAssertEqual(cancel.type, .answer)
+        XCTAssertEqual(capability.type, .answer)
+        XCTAssertEqual(switchTab.actions.map(\.tool), [.shortcut])
+        XCTAssertEqual(switchTab.actions.first?.key, "control+tab")
+        XCTAssertEqual(explorerTab.actions.map(\.tool), [.click])
+        XCTAssertEqual(explorerTab.actions.first?.target, "Explorer tab")
+        XCTAssertEqual(summary.actions.map(\.tool), [.screenshot, .ocrQuery, .curateVisibleContent])
+        XCTAssertEqual(secondOption.actions.map(\.tool), [.screenshot, .ocrQuery, .click])
+
+        for plan in [cancel, capability, switchTab, explorerTab, summary, secondOption] {
+            let response = ComputerUseLoopSimulator.run(
+                instruction: plan.spoken,
+                accessMode: .fullAccess,
+                plan: plan,
+                observation: observation
+            )
+            XCTAssertNotEqual(response.finalState, .maxIterationsReached, plan.spoken)
+        }
+    }
+
     func testDeterministicPlannerHandlesOpenUpAndBringUpAppPhrases() throws {
         let observation = ObservationSnapshot(
             capturedAt: Date(),

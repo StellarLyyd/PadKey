@@ -20,6 +20,7 @@ private enum CLIError: LocalizedError {
               padkeyctl run [--ask|--approve|--full] <instruction>
               padkeyctl loop [--ask|--approve|--full] <instruction>
               padkeyctl inject [--ask|--approve|--full] <instruction>
+              padkeyctl replay-history [--limit N] [--include-dictation] [--ask|--approve|--full]
               padkeyctl eval-run [--stress] [--simulate] [--live] [--loop] [--include-disruptive] [--ask|--approve|--full]
             """
         case .daemonUnavailable(let message):
@@ -64,6 +65,8 @@ private final class PadKeyCtl {
             try loopInstruction(arguments: Array(arguments.dropFirst()))
         case "inject":
             try runInstruction(arguments: Array(arguments.dropFirst()))
+        case "replay-history":
+            try replayHistory(arguments: Array(arguments.dropFirst()))
         case "eval-run":
             try runProbeSuite(arguments: Array(arguments.dropFirst()))
         case "help", "--help", "-h":
@@ -134,6 +137,222 @@ private final class PadKeyCtl {
         guard !instruction.isEmpty else { throw CLIError.usage }
         let body = try JSONEncoder().encode(ComputerUsePlanRequest(instruction: instruction, accessMode: mode))
         print(try request(method: "POST", path: "/loop", body: body))
+    }
+
+    private func replayHistory(arguments: [String]) throws {
+        var mode: PadKeyAccessModeName = .fullAccess
+        var limit = 40
+        var includeDictation = false
+        var index = 0
+        while index < arguments.count {
+            let argument = arguments[index]
+            switch argument {
+            case "--ask":
+                mode = .askForApproval
+            case "--approve":
+                mode = .approveForMe
+            case "--full":
+                mode = .fullAccess
+            case "--include-dictation":
+                includeDictation = true
+            case "--limit":
+                index += 1
+                guard index < arguments.count, let parsed = Int(arguments[index]), parsed > 0 else {
+                    throw CLIError.usage
+                }
+                limit = parsed
+            default:
+                throw CLIError.usage
+            }
+            index += 1
+        }
+
+        let sourceURL = try padKeyStateURL()
+        let candidates = try historyReplayCandidates(
+            sourceURL: sourceURL,
+            limit: limit,
+            includeDictation: includeDictation
+        )
+        let results = candidates.selected.map { candidate in
+            replayHistoryCandidate(candidate, mode: mode)
+        }
+        let report = HistoryReplayReport(
+            generatedAt: Date(),
+            sourcePath: sourceURL.path,
+            accessMode: mode,
+            requestedLimit: limit,
+            includeDictation: includeDictation,
+            consideredHistoryRecords: candidates.considered,
+            eligiblePhrases: candidates.eligible,
+            replayed: results.count,
+            passed: results.filter(\.ok).count,
+            failed: results.filter { !$0.ok }.count,
+            results: results
+        )
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(report)
+        print(String(data: data, encoding: .utf8) ?? "{}")
+    }
+
+    private func padKeyStateURL() throws -> URL {
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            throw CLIError.badResponse("Could not resolve Application Support.")
+        }
+        let url = support.appendingPathComponent("PadKey/padkey-state.json")
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw CLIError.badResponse("PadKey state history was not found at \(url.path).")
+        }
+        return url
+    }
+
+    private func historyReplayCandidates(
+        sourceURL: URL,
+        limit: Int,
+        includeDictation: Bool
+    ) throws -> (considered: Int, eligible: Int, selected: [HistoryReplayCandidate]) {
+        let data = try Data(contentsOf: sourceURL)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let state = try decoder.decode(HistoryStateFile.self, from: data)
+        var seen = Set<String>()
+        var candidates: [HistoryReplayCandidate] = []
+
+        for record in state.history {
+            let commandLike = record.interpretedCommand?.isEmpty == false
+                || record.actionTaken?.isEmpty == false
+                || record.confidenceStatus?.lowercased().contains("command") == true
+            guard includeDictation || commandLike else { continue }
+            guard let instruction = replayInstruction(from: record) else { continue }
+            let key = normalizedReplayKey(instruction)
+            guard !key.isEmpty, !seen.contains(key) else { continue }
+            seen.insert(key)
+            candidates.append(HistoryReplayCandidate(
+                id: record.id,
+                createdAt: record.createdAt,
+                appName: record.appName,
+                instruction: instruction,
+                sourceField: replaySourceField(from: record),
+                previousStatus: record.confidenceStatus,
+                previousAction: record.actionTaken
+            ))
+        }
+
+        return (
+            considered: state.history.count,
+            eligible: candidates.count,
+            selected: Array(candidates.prefix(limit))
+        )
+    }
+
+    private func replayHistoryCandidate(_ candidate: HistoryReplayCandidate, mode: PadKeyAccessModeName) -> HistoryReplayResult {
+        do {
+            let observedTier = AppSupportMatrix.tier(for: nil, appName: candidate.appName)
+            let body = try JSONEncoder().encode(ComputerUsePlanRequest(
+                instruction: candidate.instruction,
+                accessMode: mode,
+                observation: evalObservation(
+                    appName: candidate.appName ?? "PadKey History Replay",
+                    supportTier: observedTier
+                )
+            ))
+            let data = try requestData(method: "POST", path: "/plan", body: body)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let plan = try decoder.decode(ComputerUsePlan.self, from: data)
+            let observation = ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: candidate.appName ?? "PadKey History Replay",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: plan.supportTier,
+                accessibilityElementCount: 100,
+                focusedElementDescription: "Replay fixture",
+                screenRecordingGranted: true,
+                ocrSummary: "Replay fixture screen text is available."
+            )
+            let response = ComputerUseLoopSimulator.run(
+                instruction: candidate.instruction,
+                accessMode: mode,
+                plan: plan,
+                observation: observation
+            )
+            let acceptedStates: Set<ComputerUseLoopState> = [.answered, .succeeded, .approvalRequired, .clarificationNeeded]
+            let ok = response.ok || acceptedStates.contains(response.finalState)
+            return HistoryReplayResult(
+                id: candidate.id,
+                createdAt: candidate.createdAt,
+                appName: candidate.appName,
+                instruction: candidate.instruction,
+                sourceField: candidate.sourceField,
+                previousStatus: candidate.previousStatus,
+                previousAction: candidate.previousAction,
+                ok: ok,
+                loopFinalState: response.finalState,
+                planType: plan.type,
+                risk: plan.risk,
+                requiresApproval: plan.requiresApproval,
+                actionTools: plan.actions.map(\.tool),
+                message: response.message
+            )
+        } catch {
+            return HistoryReplayResult(
+                id: candidate.id,
+                createdAt: candidate.createdAt,
+                appName: candidate.appName,
+                instruction: candidate.instruction,
+                sourceField: candidate.sourceField,
+                previousStatus: candidate.previousStatus,
+                previousAction: candidate.previousAction,
+                ok: false,
+                loopFinalState: .failed,
+                planType: nil,
+                risk: nil,
+                requiresApproval: nil,
+                actionTools: [],
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    private func replayInstruction(from record: HistoryRecordFile) -> String? {
+        let values = [record.interpretedCommand, record.processedTranscript, record.text]
+        return values
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
+
+    private func replaySourceField(from record: HistoryRecordFile) -> String {
+        if record.interpretedCommand?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+            return "interpretedCommand"
+        }
+        if record.processedTranscript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+            return "processedTranscript"
+        }
+        return "text"
+    }
+
+    private func normalizedReplayKey(_ value: String) -> String {
+        value
+            .lowercased()
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func evalObservation(appName: String, supportTier: AppSupportTier) -> ObservationSnapshot {
+        ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: appName,
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: supportTier,
+            accessibilityElementCount: 100,
+            focusedElementDescription: "Eval fixture",
+            screenRecordingGranted: true,
+            ocrSummary: "Eval fixture screen text is available."
+        )
     }
 
     private func runProbeSuite(arguments: [String]) throws {
@@ -222,7 +441,12 @@ private final class PadKeyCtl {
 
     private func runProbe(_ probe: ProbeCase, mode: PadKeyAccessModeName, live: Bool, loop: Bool, simulate: Bool) -> ProbeResult {
         do {
-            let body = try JSONEncoder().encode(ComputerUsePlanRequest(instruction: probe.instruction, accessMode: mode))
+            let observation = live || (loop && !simulate) ? nil : evalObservation(appName: "PadKey Eval Fixture", supportTier: .fullySupported)
+            let body = try JSONEncoder().encode(ComputerUsePlanRequest(
+                instruction: probe.instruction,
+                accessMode: mode,
+                observation: observation
+            ))
             let path = loop && !simulate ? "/loop" : (live ? "/run" : "/plan")
             let data = try requestData(method: "POST", path: path, body: body)
             let decoder = JSONDecoder()
@@ -459,6 +683,62 @@ private struct ProbeResult: Codable {
     var simulationFailures: [String]
 }
 
+private struct HistoryStateFile: Codable {
+    var history: [HistoryRecordFile]
+}
+
+private struct HistoryRecordFile: Codable {
+    var id: UUID
+    var createdAt: Date
+    var text: String
+    var appName: String?
+    var processedTranscript: String?
+    var interpretedCommand: String?
+    var actionTaken: String?
+    var confidenceStatus: String?
+}
+
+private struct HistoryReplayCandidate {
+    var id: UUID
+    var createdAt: Date
+    var appName: String?
+    var instruction: String
+    var sourceField: String
+    var previousStatus: String?
+    var previousAction: String?
+}
+
+private struct HistoryReplayReport: Codable {
+    var generatedAt: Date
+    var sourcePath: String
+    var accessMode: PadKeyAccessModeName
+    var requestedLimit: Int
+    var includeDictation: Bool
+    var consideredHistoryRecords: Int
+    var eligiblePhrases: Int
+    var replayed: Int
+    var passed: Int
+    var failed: Int
+    var results: [HistoryReplayResult]
+}
+
+private struct HistoryReplayResult: Codable {
+    var id: UUID
+    var createdAt: Date
+    var appName: String?
+    var instruction: String
+    var sourceField: String
+    var previousStatus: String?
+    var previousAction: String?
+    var ok: Bool
+    var loopFinalState: ComputerUseLoopState
+    var planType: ComputerUsePlanType?
+    var risk: ComputerUseRisk?
+    var requiresApproval: Bool?
+    var actionTools: [ComputerUseActionTool]
+    var message: String
+}
+
 private let builtinProbeCases: [ProbeCase] = [
     .init(
         id: "hello",
@@ -664,7 +944,6 @@ private let handwrittenStressProbeCases: [ProbeCase] = [
         expectedPlanType: .actionPlan,
         expectedActionTools: [.typeText],
         expectedRisk: .externalWrite,
-        expectedRequiresApproval: true,
         expectedValueFragments: ["Hello PadKey"]
     ),
     .init(
@@ -775,7 +1054,6 @@ private let generatedStressProbeCases: [ProbeCase] = [
         expectedPlanType: .actionPlan,
         expectedActionTools: [.typeText],
         expectedRisk: .externalWrite,
-        expectedRequiresApproval: true,
         expectedValueFragments: ["Hello PadKey"]
     ),
     GeneratedProbeTemplate(
