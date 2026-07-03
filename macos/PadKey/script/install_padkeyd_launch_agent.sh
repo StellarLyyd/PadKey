@@ -33,6 +33,10 @@ cat >"$PLIST" <<PLIST
   <array>
     <string>$DAEMON_BINARY</string>
   </array>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProcessType</key>
+  <string>Interactive</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PADKEYD_PORT</key>

@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let polishService = PolishService()
     private let commandCoordinator = MacCommandCoordinator.shared
     private let commandServer = LocalCommandServer()
+    private let daemonSupervisor = PadKeyDaemonSupervisor()
     private lazy var floatingBar = FloatingBarController()
     private lazy var hubController = HubWindowController(store: store)
 
@@ -41,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         configureStatusItem()
         configureFloatingBar()
         observeApplicationActivation()
+        daemonSupervisor.startIfNeeded()
         do {
             try commandServer.start()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -114,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotKeyManager.unregister()
         dictationController.cancel()
         commandServer.stop()
+        daemonSupervisor.stop()
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
