@@ -245,7 +245,7 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertFalse(plan.requiresApproval)
     }
 
-    func testChromeWorkspaceCurationDoesNotSilentlyClaimCompletion() throws {
+    func testChromeWorkspaceCurationAddsVisibleContentStage() throws {
         let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
             instruction: "open two windows of Chrome, go to Pinterest on the left and search for kitchen ideas, search Google for grocery stores near me on the right, then curate a list from the Pinterest results",
             accessMode: .fullAccess,
@@ -263,8 +263,27 @@ final class DaemonCoreTests: XCTestCase {
         ))
 
         XCTAssertEqual(plan.type, .multiStepPlan)
-        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL])
-        XCTAssertTrue(plan.spoken.contains("curation still needs"))
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent])
+        XCTAssertEqual(plan.actions.last?.value, "Pinterest results for kitchen ideas")
+        XCTAssertTrue(plan.spoken.lowercased().contains("curating"))
+        XCTAssertFalse(plan.spoken.lowercased().contains("still needs"))
+    }
+
+    func testCurateVisibleContentIsReadOnlyAndAllowedWithoutAppControl() throws {
+        let actions = [ComputerUseAction(tool: .curateVisibleContent, value: "visible results")]
+        let risk = ProductionSafetyPolicy.risk(for: "curate what is visible", actions: actions)
+        let plan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Curating visible content.",
+            actions: actions,
+            risk: risk,
+            requiresApproval: false,
+            supportTier: .unsupported,
+            reason: "Read-only screen curation"
+        )
+
+        XCTAssertEqual(risk, .readOnly)
+        XCTAssertNoThrow(try ProductionSafetyPolicy.validate(plan))
     }
 
     func testWindowPlacementPrefersBuiltInDisplayOverExternalDisplay() {

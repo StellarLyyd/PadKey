@@ -259,18 +259,7 @@ private final class PadKeyCtl {
                 failures.append("missing value fragment '\(fragment)'")
             }
         }
-        if probe.requiresCurationStage && !planSupportsCuration(plan) {
-            let description = probe.knownGapDescription ?? "curation stage is required but missing"
-            failures.append(description)
-        }
         return failures
-    }
-
-    private func planSupportsCuration(_ plan: ComputerUsePlan) -> Bool {
-        let searchable = ([plan.spoken, plan.reason] + plan.actions.flatMap { action in
-            [action.target, action.text, action.value, action.key, action.direction].compactMap { $0 }
-        }).joined(separator: " ").lowercased()
-        return searchable.contains("curat") && !searchable.contains("still needs")
     }
 
     private func request(method: String, path: String, body: Data? = nil) throws -> String {
@@ -317,7 +306,6 @@ private struct ProbeCase {
     var expectedRisk: ComputerUseRisk? = nil
     var expectedRequiresApproval: Bool? = nil
     var expectedValueFragments: [String] = []
-    var requiresCurationStage: Bool = false
     var knownGapDescription: String? = nil
 }
 
@@ -422,14 +410,12 @@ private let builtinProbeCases: [ProbeCase] = [
         expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "kitchen%20ideas", "rightHalf", "grocery%20stores%20near%20me"]
     ),
     .init(
-        id: "chrome-pinterest-curation-gap",
+        id: "chrome-pinterest-curation-workflow",
         instruction: "open two windows of Chrome, put one on the left and one on the right, go to Pinterest on the left and search for kitchen ideas, search Google for grocery stores near me on the right, then curate a list from the Pinterest results",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent],
         expectedRisk: .internet,
-        expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "kitchen%20ideas", "rightHalf", "grocery%20stores%20near%20me"],
-        requiresCurationStage: true,
-        knownGapDescription: "Known gap: workspace setup is planned, but PadKey does not yet add a real curation/readback stage."
+        expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "kitchen%20ideas", "rightHalf", "grocery%20stores%20near%20me", "Pinterest results for kitchen ideas"]
     ),
     .init(
         id: "polite-chrome-workspace",

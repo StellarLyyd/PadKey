@@ -6,6 +6,21 @@ import ImageIO
 import Network
 import PadKeyDaemonCore
 import UniformTypeIdentifiers
+import Vision
+
+private enum ScreenInspectionError: LocalizedError {
+    case permissionRequired
+    case noTextRecognized
+
+    var errorDescription: String? {
+        switch self {
+        case .permissionRequired:
+            return "Screen Recording permission is required before PadKey can inspect the screen."
+        case .noTextRecognized:
+            return "PadKey could not recognize readable text on the current screen."
+        }
+    }
+}
 
 private struct HTTPRequest {
     let method: String
@@ -466,13 +481,14 @@ private final class PadKeyDaemon {
         Return only valid JSON. Do not include Markdown. Do not explain your reasoning.
 
         JSON shape:
-        {"type":"answer|clarification|actionPlan|multiStepPlan|unsupported","spoken":"short user-facing response","actions":[{"tool":"openApp|switchApp|newWindow|openURL|tileWindow|click|focus|setValue|selectOption|keyPress|shortcut|typeText|scroll|wait|reobserve|screenshot|ocrQuery","target":"optional visible control text","text":"optional typed text","value":"optional app name, URL, placement, or field value","key":"optional key or shortcut","direction":"optional scroll direction"}],"reason":"short reason","options":["optional clarifying choices"]}
+        {"type":"answer|clarification|actionPlan|multiStepPlan|unsupported","spoken":"short user-facing response","actions":[{"tool":"openApp|switchApp|newWindow|openURL|tileWindow|click|focus|setValue|selectOption|keyPress|shortcut|typeText|scroll|wait|reobserve|screenshot|ocrQuery|curateVisibleContent","target":"optional visible control text","text":"optional typed text","value":"optional app name, URL, placement, or field value","key":"optional key or shortcut","direction":"optional scroll direction"}],"reason":"short reason","options":["optional clarifying choices"]}
 
         Hard constraints:
         - Never invent tools outside the allowed tool list.
         - Prefer visible Accessibility targets by exact label when clicking.
         - Use openURL for browser destinations, not typeText.
         - Use tileWindow with value leftHalf, rightHalf, or full for window layout.
+        - Use curateVisibleContent when the user asks to curate, summarize, or read back visible results after navigation.
         - If the instruction would send, submit, call, buy, delete, upload, post, publish, install, use Terminal, enter credentials, or handle payment/medical content, return a clarification or a plan that will require approval; do not hide risk.
         - If the current app cannot be controlled from the available context, return unsupported or clarification.
         - Keep plans under 16 actions.
@@ -600,12 +616,13 @@ private final class PadKeyDaemon {
         return String(response[start...end])
     }
 
+    private func captureScreenImage() -> CGImage? {
+        guard CGPreflightScreenCaptureAccess() else { return nil }
+        return CGDisplayCreateImage(CGMainDisplayID())
+    }
+
     private func captureScreenImageBase64() -> String? {
-        guard CGPreflightScreenCaptureAccess(),
-              let image = CGDisplayCreateImage(CGMainDisplayID())
-        else {
-            return nil
-        }
+        guard let image = captureScreenImage() else { return nil }
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
             return nil
@@ -614,6 +631,38 @@ private final class PadKeyDaemon {
         CGImageDestinationAddImage(destination, image, options)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return (data as Data).base64EncodedString()
+    }
+
+    private func recognizedScreenTextLines() throws -> [String] {
+        guard let image = captureScreenImage() else {
+            throw ScreenInspectionError.permissionRequired
+        }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.recognitionLanguages = ["en-US"]
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try handler.perform([request])
+        let lines = (request.results ?? [])
+            .compactMap { $0.topCandidates(1).first?.string }
+            .flatMap { $0.components(separatedBy: .newlines) }
+            .map(cleanRecognizedLine)
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else {
+            throw ScreenInspectionError.noTextRecognized
+        }
+        return lines
+    }
+
+    private func cleanRecognizedLine(_ line: String) -> String {
+        line
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func boundedText(_ text: String, limit: Int) -> String {
+        guard text.count > limit else { return text }
+        return "\(String(text.prefix(limit)))..."
     }
 
     private func execute(
@@ -828,13 +877,9 @@ private final class PadKeyDaemon {
                 message: permitted ? "Screen capture permission is available." : "Screen Recording permission is required before PadKey can inspect screenshots."
             )
         case .ocrQuery:
-            let permitted = CGPreflightScreenCaptureAccess()
-            return ComputerUseActionResult(
-                action: action,
-                state: permitted ? .succeeded : .blocked,
-                verified: permitted,
-                message: permitted ? "OCR query can run from the current screen capture pipeline." : "Screen Recording permission is required before PadKey can run OCR."
-            )
+            return performOCRQuery(action)
+        case .curateVisibleContent:
+            return performVisibleContentCuration(action)
         case .keyPress, .shortcut, .typeText, .scroll:
             guard AXIsProcessTrusted() else {
                 return accessibilityBlockedResult(action)
@@ -861,6 +906,134 @@ private final class PadKeyDaemon {
             }
             return performAccessibilityAction(action, observation: observation)
         }
+    }
+
+    private func performOCRQuery(_ action: ComputerUseAction) -> ComputerUseActionResult {
+        do {
+            let lines = try recognizedScreenTextLines()
+            let snippet = boundedText(lines.prefix(30).joined(separator: "\n"), limit: 1_200)
+            return ComputerUseActionResult(
+                action: action,
+                state: .succeeded,
+                verified: true,
+                message: "OCR recognized \(lines.count) line(s):\n\(snippet)"
+            )
+        } catch ScreenInspectionError.permissionRequired {
+            return ComputerUseActionResult(
+                action: action,
+                state: .blocked,
+                verified: false,
+                message: ScreenInspectionError.permissionRequired.localizedDescription
+            )
+        } catch {
+            return ComputerUseActionResult(
+                action: action,
+                state: .failed,
+                verified: false,
+                message: "OCR failed: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    private func performVisibleContentCuration(_ action: ComputerUseAction) -> ComputerUseActionResult {
+        do {
+            let lines = try recognizedScreenTextLines()
+            let context = action.value?.nilIfBlank ?? action.target?.nilIfBlank ?? action.text?.nilIfBlank ?? "visible content"
+            let items = curatedVisibleItems(from: lines, context: context)
+            guard !items.isEmpty else {
+                return ComputerUseActionResult(
+                    action: action,
+                    state: .failed,
+                    verified: false,
+                    message: "PadKey read the screen, but did not find enough content-like text to curate."
+                )
+            }
+            let list = items.enumerated()
+                .map { "\($0.offset + 1). \($0.element)" }
+                .joined(separator: "\n")
+            return ComputerUseActionResult(
+                action: action,
+                state: .succeeded,
+                verified: true,
+                message: "Curated \(context):\n\(list)"
+            )
+        } catch ScreenInspectionError.permissionRequired {
+            return ComputerUseActionResult(
+                action: action,
+                state: .blocked,
+                verified: false,
+                message: ScreenInspectionError.permissionRequired.localizedDescription
+            )
+        } catch {
+            return ComputerUseActionResult(
+                action: action,
+                state: .failed,
+                verified: false,
+                message: "Visible-content curation failed: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    private func curatedVisibleItems(from lines: [String], context: String) -> [String] {
+        let keywords = curationKeywords(from: context)
+        var seen = Set<String>()
+        let candidates = lines.compactMap { line -> (String, Int)? in
+            let cleaned = cleanRecognizedLine(line)
+            let normalized = cleaned.lowercased()
+            guard cleaned.count >= 4,
+                  cleaned.count <= 180,
+                  !seen.contains(normalized),
+                  !isLikelyInterfaceChrome(normalized)
+            else {
+                return nil
+            }
+            seen.insert(normalized)
+            var score = 1
+            if cleaned.count >= 18 { score += 1 }
+            if cleaned.contains(" ") { score += 1 }
+            score += keywords.filter { normalized.contains($0) }.count * 3
+            if normalized.contains("pin") || normalized.contains("idea") || normalized.contains("save") {
+                score += 1
+            }
+            return (cleaned, score)
+        }
+
+        return candidates
+            .sorted { lhs, rhs in
+                if lhs.1 == rhs.1 { return lhs.0.count > rhs.0.count }
+                return lhs.1 > rhs.1
+            }
+            .prefix(5)
+            .map(\.0)
+    }
+
+    private func curationKeywords(from context: String) -> [String] {
+        let stopwords: Set<String> = [
+            "and", "are", "content", "curate", "curated", "for", "from", "list", "near",
+            "pinterest", "results", "the", "then", "this", "visible", "with"
+        ]
+        let words = context
+            .lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count >= 3 && !stopwords.contains($0) }
+        return Array(Set(words))
+    }
+
+    private func isLikelyInterfaceChrome(_ line: String) -> Bool {
+        let exact: Set<String> = [
+            "back", "forward", "reload", "share", "extensions", "profile", "tab",
+            "new tab", "search", "home", "notifications", "messages", "settings",
+            "privacy", "terms", "images", "videos", "shopping", "maps"
+        ]
+        if exact.contains(line) { return true }
+        let patterns = [
+            #"^https?://"#,
+            #"^[\w.-]+\.(com|net|org|io|app)(/.*)?$"#,
+            #"^\d{1,2}:\d{2}"#,
+            #"^(file|edit|view|history|bookmarks|window|help)$"#,
+            #"^(all|today|following|explore)$"#
+        ]
+        return patterns.contains { line.range(of: $0, options: .regularExpression) != nil }
     }
 
     private func accessibilityBlockedResult(_ action: ComputerUseAction) -> ComputerUseActionResult {

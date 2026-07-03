@@ -51,6 +51,7 @@ public enum ComputerUseActionTool: String, Codable, CaseIterable, Equatable {
     case reobserve
     case screenshot
     case ocrQuery
+    case curateVisibleContent
 }
 
 public enum ComputerUseRisk: String, Codable, CaseIterable, Comparable, Equatable {
@@ -506,7 +507,7 @@ public enum ProductionSafetyPolicy {
         if actions.contains(where: { [.setValue, .selectOption, .typeText].contains($0.tool) }) {
             return .externalWrite
         }
-        if actions.contains(where: { [.screenshot, .ocrQuery].contains($0.tool) }) {
+        if actions.contains(where: { [.screenshot, .ocrQuery, .curateVisibleContent].contains($0.tool) }) {
             return .readOnly
         }
         return actions.isEmpty ? .readOnly : .reversible
@@ -533,7 +534,7 @@ public enum ProductionSafetyPolicy {
     public static func validate(_ plan: ComputerUsePlan) throws {
         guard plan.actions.count <= 16 else { throw ComputerUsePlanValidationError.tooManyActions }
         if plan.type == .actionPlan || plan.type == .multiStepPlan {
-            let allowedWithoutAppControl: Set<ComputerUseActionTool> = [.openApp, .switchApp, .wait, .reobserve, .screenshot, .ocrQuery]
+            let allowedWithoutAppControl: Set<ComputerUseActionTool> = [.openApp, .switchApp, .wait, .reobserve, .screenshot, .ocrQuery, .curateVisibleContent]
             let onlyGlobalOrReadOnlyActions = plan.actions.allSatisfy { allowedWithoutAppControl.contains($0.tool) }
             guard plan.supportTier.allowsExecution || onlyGlobalOrReadOnlyActions else {
                 throw ComputerUsePlanValidationError.unsupportedAppTier
@@ -567,7 +568,7 @@ public enum ProductionSafetyPolicy {
                 if action.value?.isEmpty != false {
                     throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
                 }
-            case .wait, .reobserve, .screenshot, .ocrQuery:
+            case .wait, .reobserve, .screenshot, .ocrQuery, .curateVisibleContent:
                 break
             }
         }
@@ -651,7 +652,7 @@ public enum DeterministicPlanningGateway {
             actions = chromeWorkspaceActions(for: lowerCommand)
             type = .multiStepPlan
             spoken = lowerCommand.contains("curate") || lowerCommand.contains("curated")
-                ? "I can set up the Chrome workspace, but curation still needs the reasoning worker."
+                ? "Setting up the Chrome workspace, then curating from the visible results."
                 : "Setting up the Chrome workspace."
             reason = "Deterministic browser workspace plan"
         } else if lowerCommand.hasPrefix("open ") || lowerCommand.hasPrefix("launch ") || lowerCommand.hasPrefix("switch to ") {
@@ -780,7 +781,7 @@ public enum DeterministicPlanningGateway {
         }
         let rightURL = "https://www.google.com/search?q=\(percentEncoded(rightQuery))"
 
-        return [
+        var actions = [
             ComputerUseAction(tool: .openApp, value: "chrome"),
             ComputerUseAction(tool: .newWindow, value: "chrome"),
             ComputerUseAction(tool: .wait),
@@ -791,6 +792,20 @@ public enum DeterministicPlanningGateway {
             ComputerUseAction(tool: .tileWindow, value: "rightHalf"),
             ComputerUseAction(tool: .openURL, value: rightURL)
         ]
+
+        if lower.contains("curate") || lower.contains("curated") || lower.contains("curation") {
+            let context = lower.contains("pinterest")
+                ? "Pinterest results for \(extractedSearchQuery(after: "pinterest", in: lower) ?? "visible results")"
+                : "visible results"
+            actions.append(contentsOf: [
+                ComputerUseAction(tool: .wait),
+                ComputerUseAction(tool: .screenshot),
+                ComputerUseAction(tool: .ocrQuery, value: context),
+                ComputerUseAction(tool: .curateVisibleContent, value: context)
+            ])
+        }
+
+        return actions
     }
 
     private static func extractedSearchQuery(from lower: String) -> String? {
