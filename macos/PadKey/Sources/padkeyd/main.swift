@@ -682,6 +682,15 @@ private final class PadKeyDaemon {
     }
 
     private func recognizedScreenTextLines() throws -> [String] {
+        let lines = try recognizedScreenTextObservations()
+            .map(\.text)
+        guard !lines.isEmpty else {
+            throw ScreenInspectionError.noTextRecognized
+        }
+        return lines
+    }
+
+    private func recognizedScreenTextObservations() throws -> [ComputerUseVisibleTextObservation] {
         guard let image = captureScreenImage() else {
             throw ScreenInspectionError.permissionRequired
         }
@@ -691,15 +700,16 @@ private final class PadKeyDaemon {
         request.recognitionLanguages = ["en-US"]
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try handler.perform([request])
-        let lines = (request.results ?? [])
-            .compactMap { $0.topCandidates(1).first?.string }
-            .flatMap { $0.components(separatedBy: .newlines) }
-            .map(cleanRecognizedLine)
-            .filter { !$0.isEmpty }
-        guard !lines.isEmpty else {
-            throw ScreenInspectionError.noTextRecognized
+        return (request.results ?? []).compactMap { observation in
+            guard let candidate = observation.topCandidates(1).first else { return nil }
+            let text = cleanRecognizedLine(candidate.string)
+            guard !text.isEmpty else { return nil }
+            return ComputerUseVisibleTextObservation(
+                text: text,
+                normalizedBoundingBox: PadKeyRect(observation.boundingBox),
+                confidence: Double(candidate.confidence)
+            )
         }
-        return lines
     }
 
     private func cleanRecognizedLine(_ line: String) -> String {
@@ -1730,7 +1740,10 @@ private final class PadKeyDaemon {
         }
         let appElement = AXUIElementCreateApplication(pid)
         guard let element = findElement(in: appElement, matching: target, depth: 0, remaining: 1_500) else {
-            return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Could not find a visible control matching '\(target)'.")
+            if let fallback = performOCRTargetFallback(action: action, target: target) {
+                return fallback
+            }
+            return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Could not find a visible control matching '\(target)' with Accessibility or OCR.")
         }
 
         switch action.tool {
@@ -1763,6 +1776,60 @@ private final class PadKeyDaemon {
             )
         default:
             return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Unsupported accessibility action.")
+        }
+    }
+
+    private func performOCRTargetFallback(action: ComputerUseAction, target: String) -> ComputerUseActionResult? {
+        guard [.click, .selectOption, .focus, .setValue].contains(action.tool) else {
+            return nil
+        }
+        do {
+            let observations = try recognizedScreenTextObservations()
+            guard let match = ComputerUseVisibleTargetMatcher.bestMatch(for: target, in: observations) else {
+                return nil
+            }
+            let point = screenPoint(forVisionNormalizedBoundingBox: match.observation.normalizedBoundingBox)
+            let clicked = postMouseClick(at: point, button: .left, clickCount: 1)
+            guard clicked else {
+                return ComputerUseActionResult(
+                    action: action,
+                    state: .failed,
+                    verified: false,
+                    message: "OCR found '\(match.observation.text)' for '\(target)', but PadKey could not post the pointer click."
+                )
+            }
+            if action.tool == .setValue, let value = action.value?.nilIfBlank {
+                Thread.sleep(forTimeInterval: 0.12)
+                let typed = postText(action: ComputerUseAction(tool: .typeText, text: value), text: value)
+                return ComputerUseActionResult(
+                    action: action,
+                    state: typed.state,
+                    verified: typed.verified,
+                    message: typed.verified
+                        ? "Used OCR fallback to click '\(match.observation.text)' and type the requested value."
+                        : "Used OCR fallback to click '\(match.observation.text)', but typing failed: \(typed.message)"
+                )
+            }
+            return ComputerUseActionResult(
+                action: action,
+                state: .succeeded,
+                verified: true,
+                message: "Used OCR fallback to activate '\(match.observation.text)' for '\(target)' at \(pointDescription(point))."
+            )
+        } catch ScreenInspectionError.permissionRequired {
+            return ComputerUseActionResult(
+                action: action,
+                state: .blocked,
+                verified: false,
+                message: "Accessibility could not find '\(target)', and Screen Recording permission is required for OCR fallback."
+            )
+        } catch {
+            return ComputerUseActionResult(
+                action: action,
+                state: .failed,
+                verified: false,
+                message: "Accessibility could not find '\(target)', and OCR fallback failed: \(error.localizedDescription)"
+            )
         }
     }
 
@@ -1875,6 +1942,16 @@ private final class PadKeyDaemon {
         }
         let point = CGPoint(x: x, y: y)
         return frame.contains(point) ? point : nil
+    }
+
+    private func screenPoint(forVisionNormalizedBoundingBox box: PadKeyRect) -> CGPoint {
+        let frame = CGDisplayBounds(CGMainDisplayID())
+        let centerX = box.x + box.width / 2
+        let centerYFromBottom = box.y + box.height / 2
+        return CGPoint(
+            x: frame.minX + CGFloat(centerX) * frame.width,
+            y: frame.minY + CGFloat(1 - centerYFromBottom) * frame.height
+        )
     }
 
     private func pointerResult(action: ComputerUseAction, posted: Bool, message: String) -> ComputerUseActionResult {

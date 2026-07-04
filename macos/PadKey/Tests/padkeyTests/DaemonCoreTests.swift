@@ -1272,6 +1272,67 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertTrue(report.failures.contains { $0.contains("Visual contract failed") && $0.contains("expects typeText") })
     }
 
+    func testVisibleTargetMatcherFindsOCRTextDespiteControlWords() throws {
+        let observations = [
+            ComputerUseVisibleTextObservation(
+                text: "Updates",
+                normalizedBoundingBox: PadKeyRect(x: 0.1, y: 0.8, width: 0.1, height: 0.05),
+                confidence: 0.92
+            ),
+            ComputerUseVisibleTextObservation(
+                text: "New Chat",
+                normalizedBoundingBox: PadKeyRect(x: 0.2, y: 0.7, width: 0.18, height: 0.06),
+                confidence: 0.96
+            )
+        ]
+
+        let match = try XCTUnwrap(ComputerUseVisibleTargetMatcher.bestMatch(
+            for: "tap the New Chat button",
+            in: observations
+        ))
+
+        XCTAssertEqual(match.observation.text, "New Chat")
+        XCTAssertEqual(match.matchedTokens, ["new", "chat"])
+        XCTAssertGreaterThan(match.score, 0.9)
+    }
+
+    func testVisibleTargetMatcherRejectsWeakOCRMatches() {
+        let observations = [
+            ComputerUseVisibleTextObservation(
+                text: "Search",
+                normalizedBoundingBox: PadKeyRect(x: 0.1, y: 0.8, width: 0.1, height: 0.05),
+                confidence: 0.9
+            )
+        ]
+
+        XCTAssertNil(ComputerUseVisibleTargetMatcher.bestMatch(
+            for: "delete account",
+            in: observations
+        ))
+    }
+
+    func testVisibleTargetMatcherPrefersExactPhraseOverPartialToken() throws {
+        let observations = [
+            ComputerUseVisibleTextObservation(
+                text: "Chat",
+                normalizedBoundingBox: PadKeyRect(x: 0.1, y: 0.8, width: 0.1, height: 0.05),
+                confidence: 0.99
+            ),
+            ComputerUseVisibleTextObservation(
+                text: "New Chat",
+                normalizedBoundingBox: PadKeyRect(x: 0.2, y: 0.8, width: 0.1, height: 0.05),
+                confidence: 0.8
+            )
+        ]
+
+        let match = try XCTUnwrap(ComputerUseVisibleTargetMatcher.bestMatch(
+            for: "new chat",
+            in: observations
+        ))
+
+        XCTAssertEqual(match.observation.text, "New Chat")
+    }
+
     func testWorkflowDecomposerPlanCarriesVisualContractsForMultiStepBrowserWork() {
         let decomposition = WorkflowDecomposer.decompose(
             instruction: "open two Chrome windows side by side, put YouTube on the left and Google grocery stores near me on the right",

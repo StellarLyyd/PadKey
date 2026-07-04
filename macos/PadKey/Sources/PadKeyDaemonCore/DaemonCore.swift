@@ -235,6 +235,102 @@ public struct PadKeyRect: Codable, Equatable {
     public var maxY: Double { y + height }
 }
 
+public struct ComputerUseVisibleTextObservation: Codable, Equatable {
+    public var text: String
+    public var normalizedBoundingBox: PadKeyRect
+    public var confidence: Double
+
+    public init(text: String, normalizedBoundingBox: PadKeyRect, confidence: Double) {
+        self.text = text
+        self.normalizedBoundingBox = normalizedBoundingBox
+        self.confidence = confidence
+    }
+
+    public var centerX: Double {
+        normalizedBoundingBox.x + normalizedBoundingBox.width / 2
+    }
+
+    public var centerY: Double {
+        normalizedBoundingBox.y + normalizedBoundingBox.height / 2
+    }
+}
+
+public struct ComputerUseVisibleTargetMatch: Codable, Equatable {
+    public var target: String
+    public var observation: ComputerUseVisibleTextObservation
+    public var score: Double
+    public var matchedTokens: [String]
+
+    public init(
+        target: String,
+        observation: ComputerUseVisibleTextObservation,
+        score: Double,
+        matchedTokens: [String]
+    ) {
+        self.target = target
+        self.observation = observation
+        self.score = score
+        self.matchedTokens = matchedTokens
+    }
+}
+
+public enum ComputerUseVisibleTargetMatcher {
+    public static func bestMatch(
+        for target: String,
+        in observations: [ComputerUseVisibleTextObservation],
+        minimumScore: Double = 0.58
+    ) -> ComputerUseVisibleTargetMatch? {
+        let targetTokens = tokens(in: target)
+        guard !targetTokens.isEmpty else { return nil }
+        let normalizedTarget = targetTokens.joined(separator: " ")
+
+        let matches = observations.compactMap { observation -> ComputerUseVisibleTargetMatch? in
+            let observationTokens = tokens(in: observation.text)
+            guard !observationTokens.isEmpty else { return nil }
+            let normalizedObservation = observationTokens.joined(separator: " ")
+            let sharedTokens = targetTokens.filter { observationTokens.contains($0) }
+            let tokenCoverage = Double(sharedTokens.count) / Double(targetTokens.count)
+            let phraseScore: Double
+            if normalizedObservation == normalizedTarget {
+                phraseScore = 1.0
+            } else if normalizedObservation.contains(normalizedTarget) || normalizedTarget.contains(normalizedObservation) {
+                phraseScore = 0.86
+            } else {
+                phraseScore = 0.0
+            }
+            let confidenceBoost = max(0, min(1, observation.confidence)) * 0.08
+            let score = max(tokenCoverage, phraseScore) + confidenceBoost
+            guard score >= minimumScore else { return nil }
+            return ComputerUseVisibleTargetMatch(
+                target: target,
+                observation: observation,
+                score: min(score, 1.0),
+                matchedTokens: Array(sharedTokens)
+            )
+        }
+
+        return matches.sorted { lhs, rhs in
+            if lhs.score == rhs.score {
+                return lhs.observation.text.count < rhs.observation.text.count
+            }
+            return lhs.score > rhs.score
+        }.first
+    }
+
+    public static func tokens(in text: String) -> [String] {
+        let stopwords: Set<String> = [
+            "a", "an", "and", "button", "control", "field", "icon", "link",
+            "please", "tab", "tap", "the", "to"
+        ]
+        return text
+            .lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: " ", options: .regularExpression)
+            .split(separator: " ")
+            .map(String.init)
+            .filter { $0.count >= 2 && !stopwords.contains($0) }
+    }
+}
+
 public struct PadKeyDisplaySnapshot: Codable, Equatable {
     public var name: String
     public var frame: PadKeyRect
