@@ -38,6 +38,11 @@ public enum ComputerUseActionTool: String, Codable, CaseIterable, Equatable {
     case focus
     case setValue
     case selectOption
+    case mouseMove
+    case mouseClick
+    case doubleClick
+    case rightClick
+    case drag
     case keyPress
     case shortcut
     case typeText
@@ -329,6 +334,10 @@ public struct ComputerUseAction: Codable, Equatable {
     public var value: String?
     public var key: String?
     public var direction: String?
+    public var x: Double?
+    public var y: Double?
+    public var endX: Double?
+    public var endY: Double?
 
     public init(
         tool: ComputerUseActionTool,
@@ -336,7 +345,11 @@ public struct ComputerUseAction: Codable, Equatable {
         text: String? = nil,
         value: String? = nil,
         key: String? = nil,
-        direction: String? = nil
+        direction: String? = nil,
+        x: Double? = nil,
+        y: Double? = nil,
+        endX: Double? = nil,
+        endY: Double? = nil
     ) {
         self.tool = tool
         self.target = target
@@ -344,6 +357,10 @@ public struct ComputerUseAction: Codable, Equatable {
         self.value = value
         self.key = key
         self.direction = direction
+        self.x = x
+        self.y = y
+        self.endX = endX
+        self.endY = endY
     }
 }
 
@@ -629,14 +646,18 @@ public enum ComputerUseLoopAnalyzer {
     }
 
     public static func actionSignature(_ action: ComputerUseAction) -> String {
-        [
-            action.tool.rawValue,
-            action.target ?? "",
-            action.text ?? "",
-            action.value ?? "",
-            action.key ?? "",
-            action.direction ?? ""
-        ].joined(separator: "::")
+        var parts: [String] = []
+        parts.append(action.tool.rawValue)
+        parts.append(action.target ?? "")
+        parts.append(action.text ?? "")
+        parts.append(action.value ?? "")
+        parts.append(action.key ?? "")
+        parts.append(action.direction ?? "")
+        parts.append(action.x.map { String($0) } ?? "")
+        parts.append(action.y.map { String($0) } ?? "")
+        parts.append(action.endX.map { String($0) } ?? "")
+        parts.append(action.endY.map { String($0) } ?? "")
+        return parts.joined(separator: "::")
     }
 }
 
@@ -725,6 +746,10 @@ public enum ComputerUseLoopAuditor {
         switch action.tool {
         case .click, .focus, .setValue, .selectOption:
             return "\(action.tool.rawValue) visible target '\(action.target ?? "unknown")'"
+        case .mouseMove, .mouseClick, .doubleClick, .rightClick:
+            return "\(action.tool.rawValue) at \(coordinateDescription(x: action.x, y: action.y))"
+        case .drag:
+            return "drag from \(coordinateDescription(x: action.x, y: action.y)) to \(coordinateDescription(x: action.endX, y: action.endY))"
         case .typeText:
             return "type requested text"
         case .keyPress, .shortcut:
@@ -750,6 +775,11 @@ public enum ComputerUseLoopAuditor {
         case .curateVisibleContent:
             return "curate visible content"
         }
+    }
+
+    private static func coordinateDescription(x: Double?, y: Double?) -> String {
+        guard let x, let y else { return "unknown coordinates" }
+        return "x=\(x) y=\(y)"
     }
 
     private static func failureKind(for result: ComputerUseActionResult) -> ComputerUseFailureKind {
@@ -1171,6 +1201,14 @@ public enum ProductionSafetyPolicy {
                 if action.target?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                     throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
                 }
+            case .mouseMove, .mouseClick, .doubleClick, .rightClick:
+                if !hasPoint(action.x, action.y) {
+                    throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
+                }
+            case .drag:
+                if !hasPoint(action.x, action.y) || !hasPoint(action.endX, action.endY) {
+                    throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
+                }
             case .typeText:
                 if action.text?.isEmpty != false {
                     throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
@@ -1197,6 +1235,11 @@ public enum ProductionSafetyPolicy {
                 break
             }
         }
+    }
+
+    private static func hasPoint(_ x: Double?, _ y: Double?) -> Bool {
+        guard let x, let y else { return false }
+        return x.isFinite && y.isFinite && x >= 0 && y >= 0
     }
 }
 
@@ -1297,6 +1340,14 @@ public enum ComputerUsePlanSimulator {
                 if target.contains("invisible") || target.contains("hidden") {
                     failures.append("\(label) targets content described as not visible instead of re-observing.")
                 }
+            case .mouseMove, .mouseClick, .doubleClick, .rightClick:
+                if !hasSimulatedPoint(action.x, action.y) {
+                    failures.append("\(label) is missing a valid screen coordinate.")
+                }
+            case .drag:
+                if !hasSimulatedPoint(action.x, action.y) || !hasSimulatedPoint(action.endX, action.endY) {
+                    failures.append("\(label) is missing valid start or end screen coordinates.")
+                }
             case .typeText, .keyPress, .scroll, .wait, .reobserve:
                 break
             }
@@ -1313,6 +1364,11 @@ public enum ComputerUsePlanSimulator {
         (value ?? "")
             .lowercased()
             .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "", options: .regularExpression)
+    }
+
+    private static func hasSimulatedPoint(_ x: Double?, _ y: Double?) -> Bool {
+        guard let x, let y else { return false }
+        return x.isFinite && y.isFinite && x >= 0 && y >= 0
     }
 }
 

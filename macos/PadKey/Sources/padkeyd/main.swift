@@ -81,6 +81,10 @@ private struct ModelActionDraft: Codable {
     var value: String?
     var key: String?
     var direction: String?
+    var x: Double?
+    var y: Double?
+    var endX: Double?
+    var endY: Double?
 }
 
 private struct VisualPlannerFailureContext: Codable {
@@ -515,11 +519,13 @@ private final class PadKeyDaemon {
         Return only valid JSON. Do not include Markdown. Do not explain your reasoning.
 
         JSON shape:
-        {"type":"answer|clarification|actionPlan|multiStepPlan|unsupported","spoken":"short user-facing response","actions":[{"tool":"openApp|switchApp|newWindow|openURL|tileWindow|click|focus|setValue|selectOption|keyPress|shortcut|typeText|scroll|wait|reobserve|screenshot|ocrQuery|curateVisibleContent","target":"optional visible control text","text":"optional typed text","value":"optional app name, URL, placement, or field value","key":"optional key or shortcut","direction":"optional scroll direction"}],"reason":"short reason","options":["optional clarifying choices"]}
+        {"type":"answer|clarification|actionPlan|multiStepPlan|unsupported","spoken":"short user-facing response","actions":[{"tool":"openApp|switchApp|newWindow|openURL|tileWindow|click|focus|setValue|selectOption|mouseMove|mouseClick|doubleClick|rightClick|drag|keyPress|shortcut|typeText|scroll|wait|reobserve|screenshot|ocrQuery|curateVisibleContent","target":"optional visible control text","text":"optional typed text","value":"optional app name, URL, placement, or field value","key":"optional key or shortcut","direction":"optional scroll direction","x":0.5,"y":0.5,"endX":0.75,"endY":0.75}],"reason":"short reason","options":["optional clarifying choices"]}
 
         Hard constraints:
         - Never invent tools outside the allowed tool list.
         - Prefer visible Accessibility targets by exact label when clicking.
+        - If no stable Accessibility target exists but the control is visible in the screenshot, use mouseMove, mouseClick, doubleClick, rightClick, or drag with x/y coordinates.
+        - Prefer normalized coordinates from 0.0 to 1.0 relative to the attached screenshot/main display. Use endX/endY only for drag.
         - Use openURL for browser destinations, not typeText.
         - Use tileWindow with value leftHalf, rightHalf, or full for window layout.
         - Use curateVisibleContent when the user asks to curate, summarize, or read back visible results after navigation.
@@ -560,7 +566,11 @@ private final class PadKeyDaemon {
                 text: draftAction.text?.nilIfBlank,
                 value: draftAction.value?.nilIfBlank,
                 key: draftAction.key?.nilIfBlank,
-                direction: draftAction.direction?.nilIfBlank
+                direction: draftAction.direction?.nilIfBlank,
+                x: draftAction.x,
+                y: draftAction.y,
+                endX: draftAction.endX,
+                endY: draftAction.endY
             )
         }
         let spoken = draft.spoken?.nilIfBlank ?? "I found a local visual plan for this screen."
@@ -1094,14 +1104,18 @@ private final class PadKeyDaemon {
     }
 
     private func actionSignature(_ action: ComputerUseAction) -> String {
-        [
-            action.tool.rawValue,
-            action.target ?? "",
-            action.text ?? "",
-            action.value ?? "",
-            action.key ?? "",
-            action.direction ?? ""
-        ].joined(separator: "::")
+        var parts: [String] = []
+        parts.append(action.tool.rawValue)
+        parts.append(action.target ?? "")
+        parts.append(action.text ?? "")
+        parts.append(action.value ?? "")
+        parts.append(action.key ?? "")
+        parts.append(action.direction ?? "")
+        parts.append(action.x.map { String($0) } ?? "")
+        parts.append(action.y.map { String($0) } ?? "")
+        parts.append(action.endX.map { String($0) } ?? "")
+        parts.append(action.endY.map { String($0) } ?? "")
+        return parts.joined(separator: "::")
     }
 
     private func perform(action: ComputerUseAction, observation: ObservationSnapshot) -> ComputerUseActionResult {
@@ -1130,6 +1144,11 @@ private final class PadKeyDaemon {
                 return accessibilityBlockedResult(action)
             }
             return performKeyboardOrPointerAction(action)
+        case .mouseMove, .mouseClick, .doubleClick, .rightClick, .drag:
+            guard AXIsProcessTrusted() else {
+                return accessibilityBlockedResult(action)
+            }
+            return performPointerAction(action)
         case .newWindow:
             guard AXIsProcessTrusted() else {
                 return accessibilityBlockedResult(action)
@@ -1803,6 +1822,117 @@ private final class PadKeyDaemon {
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
         return true
+    }
+
+    private func performPointerAction(_ action: ComputerUseAction) -> ComputerUseActionResult {
+        switch action.tool {
+        case .mouseMove:
+            guard let point = resolvedPointerPoint(x: action.x, y: action.y) else {
+                return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing or out-of-bounds pointer coordinates.")
+            }
+            let posted = postMouseMove(to: point)
+            return pointerResult(action: action, posted: posted, message: "Moved pointer to \(pointDescription(point)).")
+        case .mouseClick:
+            guard let point = resolvedPointerPoint(x: action.x, y: action.y) else {
+                return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing or out-of-bounds click coordinates.")
+            }
+            let posted = postMouseClick(at: point, button: .left, clickCount: 1)
+            return pointerResult(action: action, posted: posted, message: "Clicked \(pointDescription(point)).")
+        case .doubleClick:
+            guard let point = resolvedPointerPoint(x: action.x, y: action.y) else {
+                return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing or out-of-bounds double-click coordinates.")
+            }
+            let posted = postMouseClick(at: point, button: .left, clickCount: 2)
+            return pointerResult(action: action, posted: posted, message: "Double-clicked \(pointDescription(point)).")
+        case .rightClick:
+            guard let point = resolvedPointerPoint(x: action.x, y: action.y) else {
+                return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing or out-of-bounds right-click coordinates.")
+            }
+            let posted = postMouseClick(at: point, button: .right, clickCount: 1)
+            return pointerResult(action: action, posted: posted, message: "Right-clicked \(pointDescription(point)).")
+        case .drag:
+            guard let start = resolvedPointerPoint(x: action.x, y: action.y),
+                  let end = resolvedPointerPoint(x: action.endX, y: action.endY)
+            else {
+                return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing or out-of-bounds drag coordinates.")
+            }
+            let posted = postMouseDrag(from: start, to: end)
+            return pointerResult(action: action, posted: posted, message: "Dragged from \(pointDescription(start)) to \(pointDescription(end)).")
+        default:
+            return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Unsupported pointer action.")
+        }
+    }
+
+    private func resolvedPointerPoint(x: Double?, y: Double?) -> CGPoint? {
+        guard let x, let y, x.isFinite, y.isFinite, x >= 0, y >= 0 else { return nil }
+        let frame = CGDisplayBounds(CGMainDisplayID())
+        if x <= 1, y <= 1 {
+            return CGPoint(x: frame.minX + CGFloat(x) * frame.width, y: frame.minY + CGFloat(y) * frame.height)
+        }
+        let point = CGPoint(x: x, y: y)
+        return frame.contains(point) ? point : nil
+    }
+
+    private func pointerResult(action: ComputerUseAction, posted: Bool, message: String) -> ComputerUseActionResult {
+        ComputerUseActionResult(
+            action: action,
+            state: posted ? .succeeded : .failed,
+            verified: posted,
+            message: posted ? message : "Could not post the pointer event."
+        )
+    }
+
+    private func postMouseMove(to point: CGPoint) -> Bool {
+        guard let event = CGEvent(
+            mouseEventSource: nil,
+            mouseType: .mouseMoved,
+            mouseCursorPosition: point,
+            mouseButton: .left
+        ) else {
+            return false
+        }
+        event.post(tap: .cghidEventTap)
+        return true
+    }
+
+    private func postMouseClick(at point: CGPoint, button: CGMouseButton, clickCount: Int) -> Bool {
+        let downType: CGEventType = button == .right ? .rightMouseDown : .leftMouseDown
+        let upType: CGEventType = button == .right ? .rightMouseUp : .leftMouseUp
+        let boundedClickCount = max(1, min(clickCount, 2))
+        for index in 1...boundedClickCount {
+            guard let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: point, mouseButton: button),
+                  let up = CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: point, mouseButton: button)
+            else {
+                return false
+            }
+            let clickState = Int64(boundedClickCount == 2 ? index : 1)
+            down.setIntegerValueField(.mouseEventClickState, value: clickState)
+            up.setIntegerValueField(.mouseEventClickState, value: clickState)
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+        return true
+    }
+
+    private func postMouseDrag(from start: CGPoint, to end: CGPoint) -> Bool {
+        guard postMouseMove(to: start),
+              let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left),
+              let drag = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: end, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left)
+        else {
+            return false
+        }
+        down.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.05)
+        drag.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.05)
+        up.post(tap: .cghidEventTap)
+        return true
+    }
+
+    private func pointDescription(_ point: CGPoint) -> String {
+        "x=\(Int(point.x)) y=\(Int(point.y))"
     }
 
     private func copyCGPoint(_ element: AXUIElement, attribute: String) -> CGPoint? {

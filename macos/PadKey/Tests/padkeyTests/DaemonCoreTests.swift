@@ -42,6 +42,81 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertNoThrow(try ProductionSafetyPolicy.validate(plan))
     }
 
+    func testPointerActionsRequireCoordinates() {
+        let clickPlan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Clicking there.",
+            actions: [ComputerUseAction(tool: .mouseClick)],
+            risk: .reversible,
+            requiresApproval: false,
+            supportTier: .fullySupported,
+            reason: "Pointer fallback"
+        )
+        let dragPlan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Dragging.",
+            actions: [ComputerUseAction(tool: .drag, x: 0.2, y: 0.2)],
+            risk: .reversible,
+            requiresApproval: false,
+            supportTier: .fullySupported,
+            reason: "Pointer fallback"
+        )
+
+        XCTAssertThrowsError(try ProductionSafetyPolicy.validate(clickPlan))
+        XCTAssertThrowsError(try ProductionSafetyPolicy.validate(dragPlan))
+        XCTAssertFalse(ComputerUsePlanSimulator.verify(clickPlan).ok)
+        XCTAssertFalse(ComputerUsePlanSimulator.verify(dragPlan).ok)
+    }
+
+    func testPointerActionsValidateAndSimulate() {
+        let plan = ComputerUsePlan(
+            type: .multiStepPlan,
+            spoken: "Using visible screen controls.",
+            actions: [
+                ComputerUseAction(tool: .mouseMove, x: 0.5, y: 0.5),
+                ComputerUseAction(tool: .mouseClick, x: 0.5, y: 0.5),
+                ComputerUseAction(tool: .doubleClick, x: 0.25, y: 0.35),
+                ComputerUseAction(tool: .rightClick, x: 0.75, y: 0.35),
+                ComputerUseAction(tool: .drag, x: 0.2, y: 0.2, endX: 0.8, endY: 0.8)
+            ],
+            risk: .reversible,
+            requiresApproval: false,
+            supportTier: .fullySupported,
+            reason: "Pointer fallback"
+        )
+
+        XCTAssertNoThrow(try ProductionSafetyPolicy.validate(plan))
+        let report = ComputerUsePlanSimulator.verify(plan)
+        XCTAssertTrue(report.ok, report.failures.joined(separator: "\n"))
+        XCTAssertEqual(report.verifiedActionCount, 5)
+    }
+
+    func testPointerCoordinatesArePartOfPlanSignature() {
+        let first = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Clicking first point.",
+            actions: [ComputerUseAction(tool: .mouseClick, x: 0.25, y: 0.25)],
+            risk: .reversible,
+            requiresApproval: false,
+            supportTier: .fullySupported,
+            reason: "Pointer fallback"
+        )
+        let second = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Clicking second point.",
+            actions: [ComputerUseAction(tool: .mouseClick, x: 0.75, y: 0.75)],
+            risk: .reversible,
+            requiresApproval: false,
+            supportTier: .fullySupported,
+            reason: "Pointer fallback"
+        )
+
+        XCTAssertNotEqual(
+            ComputerUseLoopAnalyzer.planSignature(first),
+            ComputerUseLoopAnalyzer.planSignature(second)
+        )
+    }
+
     func testOpenMessagesIsNotTreatedLikeSendingMessage() {
         let actions = [ComputerUseAction(tool: .openApp, value: "messages")]
         let risk = ProductionSafetyPolicy.risk(for: "open Messages", actions: actions)
