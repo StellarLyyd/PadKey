@@ -25,6 +25,7 @@ INFO_PLIST="$APP_CONTENTS/Info.plist"
 WHISPER_SUPPORT="$ROOT_DIR/Support/Whisper"
 SHERPA_SUPPORT="$ROOT_DIR/Support/Sherpa"
 MEGA_ASR_SUPPORT="$ROOT_DIR/Support/MegaASR"
+VOICE_CLONE_SUPPORT="$ROOT_DIR/Support/VoiceClone"
 APP_ICON="$ROOT_DIR/Assets/AppIcon.icns"
 PADKEY_LOGO="$ROOT_DIR/Assets/PadKeyLogo.svg"
 STUDIO_ROOT="$ROOT_DIR/../../padkey-studio"
@@ -131,6 +132,19 @@ fi
 if compgen -G "$MEGA_ASR_SUPPORT/models/*.gguf" >/dev/null; then
   mkdir -p "$APP_RESOURCES/MegaASR/models"
   cp "$MEGA_ASR_SUPPORT"/models/*.gguf "$APP_RESOURCES/MegaASR/models/"
+fi
+
+if [ -d "$VOICE_CLONE_SUPPORT" ]; then
+  mkdir -p "$APP_RESOURCES/VoiceClone"
+  if [ -d "$VOICE_CLONE_SUPPORT/bin" ]; then
+    cp -R "$VOICE_CLONE_SUPPORT/bin" "$APP_RESOURCES/VoiceClone/"
+    if [ -x "$APP_RESOURCES/VoiceClone/bin/padkey-voice-clone" ]; then
+      chmod +x "$APP_RESOURCES/VoiceClone/bin/padkey-voice-clone"
+    fi
+  fi
+  if [ -f "$VOICE_CLONE_SUPPORT/padkey_voice_clone.py" ]; then
+    cp "$VOICE_CLONE_SUPPORT/padkey_voice_clone.py" "$APP_RESOURCES/VoiceClone/padkey_voice_clone.py"
+  fi
 fi
 
 if [ -f "$APP_ICON" ]; then

@@ -13,6 +13,8 @@ Support/MegaASR/src/
 Support/MegaASR/bin/
 Support/MegaASR/lib/
 Support/MegaASR/models/
+Support/VoiceClone/.venv/
+Support/VoiceClone/cache/
 .tools/
 Assets/AppIcon.iconset/
 .DS_Store

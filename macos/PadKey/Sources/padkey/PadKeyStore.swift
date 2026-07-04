@@ -428,6 +428,41 @@ final class PadKeyStore {
         snapshot.voiceSyncSamples ?? []
     }
 
+    var voiceCloneReferenceSamples: [VoiceCloneReferenceSample] {
+        let setupSamples = voiceSyncSamples.compactMap { sample -> VoiceCloneReferenceSample? in
+            guard let audioURL = sample.audioURL else { return nil }
+            return VoiceCloneReferenceSample(
+                id: sample.id,
+                createdAt: sample.createdAt,
+                source: "Voice Setup",
+                prompt: sample.prompt,
+                transcript: sample.transcript,
+                duration: sample.duration,
+                audioURL: audioURL
+            )
+        }
+
+        let dictationSamples = snapshot.history.compactMap { record -> VoiceCloneReferenceSample? in
+            guard let audioPath = record.audioPath, !audioPath.isEmpty else { return nil }
+            let transcript = record.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !transcript.isEmpty else { return nil }
+            return VoiceCloneReferenceSample(
+                id: record.id,
+                createdAt: record.createdAt,
+                source: "Dictation",
+                prompt: "Dictation in \(record.appName)",
+                transcript: transcript,
+                duration: record.duration,
+                audioURL: URL(fileURLWithPath: audioPath)
+            )
+        }
+
+        return (setupSamples + dictationSamples)
+            .sorted { $0.createdAt > $1.createdAt }
+            .prefix(40)
+            .map { $0 }
+    }
+
     var voiceSyncPrompt: String {
         var parts: [String] = []
 

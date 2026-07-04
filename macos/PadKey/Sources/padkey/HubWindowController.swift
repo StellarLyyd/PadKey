@@ -1,16 +1,4 @@
 import AppKit
-import UniformTypeIdentifiers
-
-private enum VoiceProfileZipError: LocalizedError {
-    case failed(Int)
-
-    var errorDescription: String? {
-        switch self {
-        case .failed(let status):
-            return "Could not create voice profile zip. ditto exited with status \(status)."
-        }
-    }
-}
 
 final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NSTextFieldDelegate {
     private enum Layout {
@@ -126,6 +114,8 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     private var signalMonitorRenderScheduled = false
     private let speechSynthesizer = NSSpeechSynthesizer()
     private var capturePlaybackSound: NSSound?
+    private var synthesizedVoicePreviewURL: URL?
+    private var synthesizedVoicePreviewRootURL: URL?
     private var didCenterOnFirstShow = false
 
     init(store: PadKeyStore = .shared) {
@@ -533,7 +523,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         syncMeterView = nil
 
         contentStack.addArrangedSubview(pageHeader("Voice Setup", buttonTitle: syncIsRecording ? "Stop" : "Record sample", action: #selector(toggleSyncRecording)))
-        contentStack.addArrangedSubview(subtitle("Record the same reference phrases over time, play back the latest captured voice, and export the local profile package."))
+        contentStack.addArrangedSubview(subtitle("PadKey learns from normal dictation and setup samples. Preview the learned voice on a paragraph you never recorded."))
         contentStack.addArrangedSubview(voiceProfilePreviewPanel())
         contentStack.addArrangedSubview(syncRecorderCard())
 
@@ -3423,15 +3413,17 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         header.font = .systemFont(ofSize: 17, weight: .bold)
         header.textColor = PadKeyTheme.ink
 
-        let audioSamples = store.voiceSyncSamples.filter { sampleHasPlayableAudio($0) }
-        let latest = audioSamples.first
+        let references = store.voiceCloneReferenceSamples
+        let playableReferences = VoiceClonePreviewService.playableReferences(references)
+        let latestReference = playableReferences.first
+        let latest = latestPlayableVoiceSample
         let detailText: String
-        if let latest {
-            detailText = "Latest captured voice: \(Self.relativeDate(latest.createdAt)); \(audioSamples.count) playable sample\(audioSamples.count == 1 ? "" : "s") stored locally."
-        } else if store.voiceSyncSamples.isEmpty {
-            detailText = "No voice profile samples yet."
+        if let latestReference {
+            detailText = "Latest captured voice: \(Self.relativeDate(latestReference.createdAt)); \(playableReferences.count) usable audio reference\(playableReferences.count == 1 ? "" : "s") from setup and dictation."
+        } else if references.isEmpty {
+            detailText = "No voice reference audio yet."
         } else {
-            detailText = "Samples exist, but none include playable local audio yet."
+            detailText = "References exist, but none include playable local audio yet."
         }
         let detail = NSTextField(wrappingLabelWithString: detailText)
         detail.font = .systemFont(ofSize: 12, weight: .medium)
@@ -3441,17 +3433,19 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         let buttons = NSStackView()
         buttons.orientation = .horizontal
         buttons.spacing = 10
-        let play = primaryButton("Play current voice", action: #selector(playCurrentVoiceProfile))
+        let preview = primaryButton("Preview learned voice", action: #selector(previewLearnedVoice))
+        preview.isEnabled = !playableReferences.isEmpty
+        buttons.addArrangedSubview(preview)
+        let play = primaryButton("Play latest sample", action: #selector(playCurrentVoiceProfile), inverted: true)
         play.isEnabled = latest != nil
         buttons.addArrangedSubview(play)
-        buttons.addArrangedSubview(primaryButton("Export voice", action: #selector(exportVoiceProfile), inverted: true))
         buttons.addArrangedSubview(primaryButton("Stop audio", action: #selector(stopVoiceProfilePlayback), inverted: true))
 
         stack.addArrangedSubview(header)
         stack.addArrangedSubview(detail)
         stack.addArrangedSubview(settingsDetailRow("Playback", syncVoicePlaybackStatus))
-        stack.addArrangedSubview(settingsDetailRow("Clone backend", "Prepared for local OpenVoice-style reference samples; no cloud voice API required.", valueLineLimit: 2))
-        stack.addArrangedSubview(settingsDetailRow("Export contents", "Manifest, fixed prompts, transcripts, dictionary, learned phrases, and copied WAV samples.", valueLineLimit: 2))
+        stack.addArrangedSubview(settingsDetailRow("Preview text", VoiceClonePreviewService.defaultPreviewParagraph, valueLineLimit: 4))
+        stack.addArrangedSubview(settingsDetailRow("Clone backend", VoiceClonePreviewService.backendStatus(), valueLineLimit: 3))
         stack.addArrangedSubview(buttons)
 
         card.addSubview(stack)
@@ -4666,6 +4660,37 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
             || lower.contains("sherpa live")
     }
 
+    @objc private func previewLearnedVoice() {
+        let references = store.voiceCloneReferenceSamples
+        do {
+            let result = try VoiceClonePreviewService.synthesizePreview(
+                text: VoiceClonePreviewService.defaultPreviewParagraph,
+                references: references
+            )
+            capturePlaybackSound?.stop()
+            capturePlaybackSound = nil
+            captionPlayback.stop()
+            speechSynthesizer.stopSpeaking()
+            removeSynthesizedVoicePreview()
+            synthesizedVoicePreviewURL = result.audioURL
+            synthesizedVoicePreviewRootURL = result.workingDirectory
+            capturePlaybackSound = NSSound(contentsOf: result.audioURL, byReference: true)
+            if capturePlaybackSound?.play() == true {
+                syncVoicePlaybackStatus = "Playing learned voice preview from \(result.referenceCount) reference\(result.referenceCount == 1 ? "" : "s")."
+            } else {
+                syncVoicePlaybackStatus = "The learned voice preview was created, but audio playback failed."
+                NSSound.beep()
+            }
+        } catch let error as VoiceClonePreviewError {
+            syncVoicePlaybackStatus = error.localizedDescription
+            if error == .noReferenceAudio { NSSound.beep() }
+        } catch {
+            syncVoicePlaybackStatus = compactStatus(error.localizedDescription)
+            NSSound.beep()
+        }
+        render()
+    }
+
     @objc private func playCurrentVoiceProfile() {
         guard let sample = latestPlayableVoiceSample else {
             syncVoicePlaybackStatus = "Record a voice setup phrase before playback."
@@ -4709,6 +4734,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
             NSSound.beep()
             return
         }
+        removeSynthesizedVoicePreview()
         captionPlayback.stop()
         speechSynthesizer.stopSpeaking()
         capturePlaybackSound = NSSound(contentsOf: url, byReference: true)
@@ -4726,73 +4752,19 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         capturePlaybackSound = nil
         captionPlayback.stop()
         speechSynthesizer.stopSpeaking()
+        removeSynthesizedVoicePreview()
         syncVoicePlaybackStatus = "Voice playback stopped."
         render()
     }
 
-    @objc private func exportVoiceProfile() {
-        guard !store.voiceSyncSamples.isEmpty else {
-            syncVoicePlaybackStatus = "Record at least one voice sample before export."
-            render()
-            NSSound.beep()
-            return
+    private func removeSynthesizedVoicePreview() {
+        if let synthesizedVoicePreviewRootURL {
+            try? FileManager.default.removeItem(at: synthesizedVoicePreviewRootURL)
+        } else if let synthesizedVoicePreviewURL {
+            try? FileManager.default.removeItem(at: synthesizedVoicePreviewURL)
         }
-
-        let panel = NSSavePanel()
-        panel.title = "Export PadKey Voice Profile"
-        panel.nameFieldStringValue = "PadKey Voice Profile \(Self.exportDateFormatter.string(from: Date())).zip"
-        panel.allowedContentTypes = [.zip]
-        panel.canCreateDirectories = true
-
-        let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard let self else { return }
-            guard response == .OK, let destination = panel.url else { return }
-            do {
-                let manifest = try self.writeVoiceProfileZip(to: destination)
-                self.syncVoicePlaybackStatus = "Exported \(manifest.samples.count) sample\(manifest.samples.count == 1 ? "" : "s") to \(destination.lastPathComponent)."
-                NSWorkspace.shared.activateFileViewerSelecting([destination])
-            } catch {
-                self.syncVoicePlaybackStatus = "Export failed: \(self.compactStatus(error.localizedDescription))"
-                NSSound.beep()
-            }
-            self.render()
-        }
-
-        if let window {
-            panel.beginSheetModal(for: window, completionHandler: completion)
-        } else {
-            completion(panel.runModal())
-        }
-    }
-
-    private func writeVoiceProfileZip(to destination: URL) throws -> VoiceProfileExportManifest {
-        let fileManager = FileManager.default
-        let tempRoot = fileManager.temporaryDirectory
-            .appendingPathComponent("padkey-voice-profile-\(UUID().uuidString)", isDirectory: true)
-        defer { try? fileManager.removeItem(at: tempRoot) }
-
-        let exportDirectory = tempRoot.appendingPathComponent("PadKey Voice Profile", isDirectory: true)
-        let manifest = try VoiceProfileExportService.exportDirectory(
-            samples: store.voiceSyncSamples,
-            dictionary: store.snapshot.dictionary,
-            learnedPhrases: store.learnedPhrases,
-            constantPhrases: Self.syncPrompts,
-            outputDirectory: exportDirectory
-        )
-
-        if fileManager.fileExists(atPath: destination.path) {
-            try fileManager.removeItem(at: destination)
-        }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        process.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", exportDirectory.path, destination.path]
-        try process.run()
-        process.waitUntilExit()
-        if process.terminationStatus != 0 {
-            throw VoiceProfileZipError.failed(Int(process.terminationStatus))
-        }
-        return manifest
+        self.synthesizedVoicePreviewURL = nil
+        self.synthesizedVoicePreviewRootURL = nil
     }
 
     @objc private func nextSyncPhrase() {
@@ -5269,12 +5241,6 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         let formatter = DateFormatter()
         formatter.timeStyle = .short
         formatter.dateStyle = .none
-        return formatter
-    }()
-
-    private static let exportDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
         return formatter
     }()
 

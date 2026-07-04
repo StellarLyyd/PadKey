@@ -140,39 +140,86 @@ final class PipelineDiagnosticsTests: XCTestCase {
         XCTAssertEqual(summary.openQuestions.count, 1)
     }
 
-    func testVoiceProfileExportIncludesManifestAndAudio() throws {
+    func testVoiceClonePreviewBuildsQuotedBackendCommand() {
+        let command = VoiceClonePreviewService.buildCommand(
+            template: "clone --text {textFile} --ref {reference} --refs {referencesJson} --out {output}",
+            textFile: URL(fileURLWithPath: "/tmp/PadKey Text.txt"),
+            reference: URL(fileURLWithPath: "/tmp/ref's voice.wav"),
+            referencesJSON: URL(fileURLWithPath: "/tmp/references.json"),
+            output: URL(fileURLWithPath: "/tmp/out.wav")
+        )
+
+        XCTAssertTrue(command.contains("--text '/tmp/PadKey Text.txt'"))
+        XCTAssertTrue(command.contains("--ref '/tmp/ref'\\''s voice.wav'"))
+        XCTAssertTrue(command.contains("--refs '/tmp/references.json'"))
+        XCTAssertTrue(command.contains("--out '/tmp/out.wav'"))
+    }
+
+    func testVoiceClonePreviewReportsMissingBackendAfterReferencesAreReady() throws {
         let tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("padkey-voice-export-test-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("padkey-voice-preview-missing-backend-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
 
         let audioURL = tempRoot.appendingPathComponent("sample.wav")
         try Data([0x52, 0x49, 0x46, 0x46]).write(to: audioURL)
-        let sample = VoiceSyncSample(
+        let reference = VoiceCloneReferenceSample(
             id: UUID(),
             createdAt: Date(timeIntervalSince1970: 1_234),
+            source: "Voice Setup",
             prompt: "PadKey should understand me when I speak softly and naturally.",
             transcript: "PadKey should understand me when I speak softly and naturally.",
-            wordCount: 9,
             duration: 3.2,
-            audioPath: audioURL.path
-        )
-        let output = tempRoot.appendingPathComponent("profile", isDirectory: true)
-
-        let manifest = try VoiceProfileExportService.exportDirectory(
-            samples: [sample],
-            dictionary: [DictionaryEntry(id: UUID(), phrase: "PadKey", replacement: nil, createdAt: Date())],
-            learnedPhrases: [LearnedPhrase(id: UUID(), phrase: "open safari", count: 2, firstSeenAt: Date(), lastSeenAt: Date())],
-            constantPhrases: [sample.prompt],
-            outputDirectory: output,
-            exportedAt: Date(timeIntervalSince1970: 2_000)
+            audioURL: audioURL
         )
 
-        XCTAssertEqual(manifest.samples.count, 1)
-        XCTAssertEqual(manifest.samples.first?.audioFileName, "audio/\(sample.id.uuidString).wav")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: output.appendingPathComponent("voice-profile.json").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: output.appendingPathComponent("audio/\(sample.id.uuidString).wav").path))
-        XCTAssertEqual(manifest.dictionary.first?.phrase, "PadKey")
-        XCTAssertEqual(manifest.learnedPhrases.first?.count, 2)
+        XCTAssertThrowsError(try VoiceClonePreviewService.synthesizePreview(
+            text: VoiceClonePreviewService.defaultPreviewParagraph,
+            references: [reference],
+            environment: ["PADKEY_DISABLE_VOICE_CLONE_AUTO_DISCOVERY": "1"],
+            outputDirectory: tempRoot.appendingPathComponent("preview", isDirectory: true)
+        )) { error in
+            XCTAssertEqual(error as? VoiceClonePreviewError, .backendNotConfigured(referenceCount: 1))
+        }
+    }
+
+    func testVoiceClonePreviewDiscoversBundledHelper() {
+        let command = VoiceClonePreviewService.commandTemplate(environment: [:])
+
+        XCTAssertNotNil(command)
+        XCTAssertTrue(command?.contains("padkey-voice-clone") == true)
+    }
+
+    func testVoiceClonePreviewRunsLocalBackendCommandAndCreatesPreviewAudio() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("padkey-voice-preview-command-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+
+        let audioURL = tempRoot.appendingPathComponent("sample.wav")
+        try Data([0x52, 0x49, 0x46, 0x46]).write(to: audioURL)
+        let reference = VoiceCloneReferenceSample(
+            id: UUID(),
+            createdAt: Date(timeIntervalSince1970: 1_234),
+            source: "Dictation",
+            prompt: "Dictation in Notes",
+            transcript: "This is a reference sample.",
+            duration: 2.1,
+            audioURL: audioURL
+        )
+        let previewDirectory = tempRoot.appendingPathComponent("preview", isDirectory: true)
+
+        let result = try VoiceClonePreviewService.synthesizePreview(
+            text: "A paragraph the user never recorded.",
+            references: [reference],
+            environment: ["PADKEY_VOICE_CLONE_COMMAND": "cp {reference} {output}"],
+            outputDirectory: previewDirectory
+        )
+
+        XCTAssertEqual(result.referenceCount, 1)
+        XCTAssertEqual(result.workingDirectory, previewDirectory)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: result.audioURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: previewDirectory.appendingPathComponent("preview-text.txt").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: previewDirectory.appendingPathComponent("references.json").path))
     }
 }
