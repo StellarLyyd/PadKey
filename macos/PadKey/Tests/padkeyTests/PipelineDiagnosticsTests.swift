@@ -139,4 +139,40 @@ final class PipelineDiagnosticsTests: XCTestCase {
         XCTAssertEqual(summary.decisions.count, 1)
         XCTAssertEqual(summary.openQuestions.count, 1)
     }
+
+    func testVoiceProfileExportIncludesManifestAndAudio() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("padkey-voice-export-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+
+        let audioURL = tempRoot.appendingPathComponent("sample.wav")
+        try Data([0x52, 0x49, 0x46, 0x46]).write(to: audioURL)
+        let sample = VoiceSyncSample(
+            id: UUID(),
+            createdAt: Date(timeIntervalSince1970: 1_234),
+            prompt: "PadKey should understand me when I speak softly and naturally.",
+            transcript: "PadKey should understand me when I speak softly and naturally.",
+            wordCount: 9,
+            duration: 3.2,
+            audioPath: audioURL.path
+        )
+        let output = tempRoot.appendingPathComponent("profile", isDirectory: true)
+
+        let manifest = try VoiceProfileExportService.exportDirectory(
+            samples: [sample],
+            dictionary: [DictionaryEntry(id: UUID(), phrase: "PadKey", replacement: nil, createdAt: Date())],
+            learnedPhrases: [LearnedPhrase(id: UUID(), phrase: "open safari", count: 2, firstSeenAt: Date(), lastSeenAt: Date())],
+            constantPhrases: [sample.prompt],
+            outputDirectory: output,
+            exportedAt: Date(timeIntervalSince1970: 2_000)
+        )
+
+        XCTAssertEqual(manifest.samples.count, 1)
+        XCTAssertEqual(manifest.samples.first?.audioFileName, "audio/\(sample.id.uuidString).wav")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: output.appendingPathComponent("voice-profile.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: output.appendingPathComponent("audio/\(sample.id.uuidString).wav").path))
+        XCTAssertEqual(manifest.dictionary.first?.phrase, "PadKey")
+        XCTAssertEqual(manifest.learnedPhrases.first?.count, 2)
+    }
 }

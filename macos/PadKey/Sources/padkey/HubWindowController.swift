@@ -1,4 +1,16 @@
 import AppKit
+import UniformTypeIdentifiers
+
+private enum VoiceProfileZipError: LocalizedError {
+    case failed(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .failed(let status):
+            return "Could not create voice profile zip. ditto exited with status \(status)."
+        }
+    }
+}
 
 final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NSTextFieldDelegate {
     private enum Layout {
@@ -81,6 +93,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     private var syncIsRecording = false
     private var syncStartedAt: Date?
     private var syncLiveTranscript = ""
+    private var syncVoicePlaybackStatus = "Voice preview ready"
     private weak var syncStatusLabel: NSTextField?
     private weak var syncTranscriptLabel: NSTextField?
     private weak var syncRecordButton: HoverButton?
@@ -519,7 +532,9 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         syncRecordButton = nil
         syncMeterView = nil
 
-        contentStack.addArrangedSubview(pageHeader("Sync", buttonTitle: syncIsRecording ? "Stop" : "Record sample", action: #selector(toggleSyncRecording)))
+        contentStack.addArrangedSubview(pageHeader("Voice Setup", buttonTitle: syncIsRecording ? "Stop" : "Record sample", action: #selector(toggleSyncRecording)))
+        contentStack.addArrangedSubview(subtitle("Record the same reference phrases over time, play back the latest captured voice, and export the local profile package."))
+        contentStack.addArrangedSubview(voiceProfilePreviewPanel())
         contentStack.addArrangedSubview(syncRecorderCard())
 
         let metrics = NSStackView()
@@ -530,6 +545,8 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         metrics.addArrangedSubview(metricCard(value: "\(store.snapshot.dictionary.count)", label: "preferred spellings"))
         contentStack.addArrangedSubview(metrics)
 
+        contentStack.addArrangedSubview(sectionLabel("CONSTANT PHRASES"))
+        contentStack.addArrangedSubview(voicePromptCoverageList())
         contentStack.addArrangedSubview(sectionLabel("VOICE SAMPLES"))
         contentStack.addArrangedSubview(syncSamplesList())
     }
@@ -2155,6 +2172,21 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         Self.syncPrompts[syncPromptIndex % Self.syncPrompts.count]
     }
 
+    private var latestPlayableVoiceSample: VoiceSyncSample? {
+        store.voiceSyncSamples.first { sampleHasPlayableAudio($0) }
+    }
+
+    private func latestVoiceSample(forPrompt prompt: String) -> VoiceSyncSample? {
+        store.voiceSyncSamples.first {
+            $0.prompt.caseInsensitiveCompare(prompt) == .orderedSame
+        }
+    }
+
+    private func sampleHasPlayableAudio(_ sample: VoiceSyncSample?) -> Bool {
+        guard let sample, let url = sample.audioURL else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
     private var syncStrength: Int {
         let samples = min(5, store.voiceSyncSamples.count) * 16
         let dictionary = min(10, store.snapshot.dictionary.count * 2)
@@ -3377,6 +3409,63 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         return "\(clean.prefix(82))..."
     }
 
+    private func voiceProfilePreviewPanel() -> NSView {
+        let card = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 12, strokeColor: NSColor.separatorColor.withAlphaComponent(0.42), strokeWidth: 1)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.widthAnchor.constraint(equalToConstant: 760).isActive = true
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 14
+
+        let header = NSTextField(labelWithString: "Current voice profile")
+        header.font = .systemFont(ofSize: 17, weight: .bold)
+        header.textColor = PadKeyTheme.ink
+
+        let audioSamples = store.voiceSyncSamples.filter { sampleHasPlayableAudio($0) }
+        let latest = audioSamples.first
+        let detailText: String
+        if let latest {
+            detailText = "Latest captured voice: \(Self.relativeDate(latest.createdAt)); \(audioSamples.count) playable sample\(audioSamples.count == 1 ? "" : "s") stored locally."
+        } else if store.voiceSyncSamples.isEmpty {
+            detailText = "No voice profile samples yet."
+        } else {
+            detailText = "Samples exist, but none include playable local audio yet."
+        }
+        let detail = NSTextField(wrappingLabelWithString: detailText)
+        detail.font = .systemFont(ofSize: 12, weight: .medium)
+        detail.textColor = PadKeyTheme.secondaryInk
+        detail.maximumNumberOfLines = 2
+
+        let buttons = NSStackView()
+        buttons.orientation = .horizontal
+        buttons.spacing = 10
+        let play = primaryButton("Play current voice", action: #selector(playCurrentVoiceProfile))
+        play.isEnabled = latest != nil
+        buttons.addArrangedSubview(play)
+        buttons.addArrangedSubview(primaryButton("Export voice", action: #selector(exportVoiceProfile), inverted: true))
+        buttons.addArrangedSubview(primaryButton("Stop audio", action: #selector(stopVoiceProfilePlayback), inverted: true))
+
+        stack.addArrangedSubview(header)
+        stack.addArrangedSubview(detail)
+        stack.addArrangedSubview(settingsDetailRow("Playback", syncVoicePlaybackStatus))
+        stack.addArrangedSubview(settingsDetailRow("Clone backend", "Prepared for local OpenVoice-style reference samples; no cloud voice API required.", valueLineLimit: 2))
+        stack.addArrangedSubview(settingsDetailRow("Export contents", "Manifest, fixed prompts, transcripts, dictionary, learned phrases, and copied WAV samples.", valueLineLimit: 2))
+        stack.addArrangedSubview(buttons)
+
+        card.addSubview(stack)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18)
+        ])
+
+        return card
+    }
+
     private func syncRecorderCard() -> NSView {
         let card = RoundedView(fillColor: PadKeyTheme.softSurface.withAlphaComponent(0.86), radius: 12, strokeColor: NSColor.separatorColor.withAlphaComponent(0.35), strokeWidth: 1)
         card.translatesAutoresizingMaskIntoConstraints = false
@@ -3456,6 +3545,72 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         return card
     }
 
+    private func voicePromptCoverageList() -> NSView {
+        let list = NSStackView()
+        list.orientation = .vertical
+        list.spacing = 0
+        list.translatesAutoresizingMaskIntoConstraints = false
+        list.widthAnchor.constraint(equalToConstant: 760).isActive = true
+
+        for (index, prompt) in Self.syncPrompts.enumerated() {
+            let latest = latestVoiceSample(forPrompt: prompt)
+            list.addArrangedSubview(voicePromptRow(index: index, prompt: prompt, sample: latest))
+        }
+
+        return list
+    }
+
+    private func voicePromptRow(index: Int, prompt: String, sample: VoiceSyncSample?) -> NSView {
+        let row = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 0, strokeColor: NSColor.separatorColor.withAlphaComponent(0.35), strokeWidth: 1)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.widthAnchor.constraint(equalToConstant: 760).isActive = true
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 78).isActive = true
+
+        let status = sampleHasPlayableAudio(sample) ? "Recorded" : "Needed"
+        let statusLabel = NSTextField(labelWithString: status)
+        statusLabel.font = .systemFont(ofSize: 12, weight: .bold)
+        statusLabel.textColor = status == "Recorded" ? PadKeyTheme.teal : PadKeyTheme.amber
+
+        let promptLabel = NSTextField(wrappingLabelWithString: prompt)
+        promptLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        promptLabel.textColor = PadKeyTheme.ink
+        promptLabel.maximumNumberOfLines = 2
+
+        let detail = sample.map { "\(Self.relativeDate($0.createdAt)) · \(Int($0.duration.rounded()))s · \($0.wordCount) words" } ?? "Record this phrase to compare the voice profile over time."
+        let detailLabel = NSTextField(wrappingLabelWithString: detail)
+        detailLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        detailLabel.textColor = PadKeyTheme.secondaryInk
+        detailLabel.maximumNumberOfLines = 1
+
+        let play = compactActionButton("Play", identifier: "prompt-\(index)", action: #selector(playVoicePromptSample(_:)))
+        play.isEnabled = sampleHasPlayableAudio(sample)
+        let use = compactActionButton("Use", identifier: "prompt-\(index)", action: #selector(selectSyncPrompt(_:)))
+
+        [statusLabel, promptLabel, detailLabel, play, use].forEach {
+            row.addSubview($0)
+            $0.translatesAutoresizingMaskIntoConstraints = false
+        }
+
+        NSLayoutConstraint.activate([
+            statusLabel.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 18),
+            statusLabel.topAnchor.constraint(equalTo: row.topAnchor, constant: 18),
+            statusLabel.widthAnchor.constraint(equalToConstant: 82),
+            promptLabel.leadingAnchor.constraint(equalTo: statusLabel.trailingAnchor, constant: 12),
+            promptLabel.trailingAnchor.constraint(equalTo: play.leadingAnchor, constant: -18),
+            promptLabel.topAnchor.constraint(equalTo: row.topAnchor, constant: 14),
+            detailLabel.leadingAnchor.constraint(equalTo: promptLabel.leadingAnchor),
+            detailLabel.trailingAnchor.constraint(equalTo: promptLabel.trailingAnchor),
+            detailLabel.topAnchor.constraint(equalTo: promptLabel.bottomAnchor, constant: 7),
+            detailLabel.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor, constant: -14),
+            play.trailingAnchor.constraint(equalTo: use.leadingAnchor, constant: -8),
+            play.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            use.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -16),
+            use.centerYAnchor.constraint(equalTo: row.centerYAnchor)
+        ])
+
+        return row
+    }
+
     private func syncSamplesList() -> NSView {
         let samples = store.voiceSyncSamples
         guard !samples.isEmpty else {
@@ -3469,12 +3624,59 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         list.widthAnchor.constraint(equalToConstant: 760).isActive = true
 
         for sample in samples.prefix(5) {
-            let duration = sample.duration > 0 ? "\(Int(sample.duration.rounded()))s" : "sample"
-            let left = "\(Self.relativeDate(sample.createdAt))  \(duration)"
-            list.addArrangedSubview(row(left: left, right: sample.transcript))
+            list.addArrangedSubview(voiceSampleRow(sample))
         }
 
         return list
+    }
+
+    private func voiceSampleRow(_ sample: VoiceSyncSample) -> NSView {
+        let row = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 0, strokeColor: NSColor.separatorColor.withAlphaComponent(0.35), strokeWidth: 1)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.widthAnchor.constraint(equalToConstant: 760).isActive = true
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 74).isActive = true
+
+        let duration = sample.duration > 0 ? "\(Int(sample.duration.rounded()))s" : "sample"
+        let meta = NSTextField(wrappingLabelWithString: "\(Self.relativeDate(sample.createdAt))\n\(duration)")
+        meta.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        meta.textColor = PadKeyTheme.secondaryInk
+        meta.maximumNumberOfLines = 2
+
+        let transcript = NSTextField(wrappingLabelWithString: sample.transcript)
+        transcript.font = .systemFont(ofSize: 14)
+        transcript.textColor = PadKeyTheme.ink
+        transcript.lineBreakMode = .byWordWrapping
+        transcript.maximumNumberOfLines = 3
+
+        let prompt = NSTextField(wrappingLabelWithString: sample.prompt)
+        prompt.font = .systemFont(ofSize: 11, weight: .medium)
+        prompt.textColor = PadKeyTheme.secondaryInk
+        prompt.maximumNumberOfLines = 1
+
+        let play = compactActionButton("Play", identifier: sample.id.uuidString, action: #selector(playVoiceSample(_:)))
+        play.isEnabled = sampleHasPlayableAudio(sample)
+
+        [meta, transcript, prompt, play].forEach {
+            row.addSubview($0)
+            $0.translatesAutoresizingMaskIntoConstraints = false
+        }
+
+        NSLayoutConstraint.activate([
+            meta.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 18),
+            meta.topAnchor.constraint(equalTo: row.topAnchor, constant: 16),
+            meta.widthAnchor.constraint(equalToConstant: 104),
+            transcript.leadingAnchor.constraint(equalTo: meta.trailingAnchor, constant: 12),
+            transcript.trailingAnchor.constraint(equalTo: play.leadingAnchor, constant: -18),
+            transcript.topAnchor.constraint(equalTo: row.topAnchor, constant: 13),
+            prompt.leadingAnchor.constraint(equalTo: transcript.leadingAnchor),
+            prompt.trailingAnchor.constraint(equalTo: transcript.trailingAnchor),
+            prompt.topAnchor.constraint(equalTo: transcript.bottomAnchor, constant: 7),
+            prompt.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor, constant: -13),
+            play.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -16),
+            play.centerYAnchor.constraint(equalTo: row.centerYAnchor)
+        ])
+
+        return row
     }
 
     private func settingsDetailRow(_ label: String, _ value: String, labelWidth: CGFloat = 132, valueLineLimit: Int = 3) -> NSView {
@@ -3901,7 +4103,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
             },
             onComplete: { [weak self] result in
                 DispatchQueue.main.async {
-                    self?.finishSyncRecording(transcript: result.transcript)
+                    self?.finishSyncRecording(result)
                 }
             },
             onError: { [weak self] error in
@@ -3919,18 +4121,22 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         syncDictationController.stop()
     }
 
-    private func finishSyncRecording(transcript: String) {
-        let cleaned = store.applyPersonalRules(to: TextCleanup.clean(transcript))
+    private func finishSyncRecording(_ result: DictationResult) {
+        let cleaned = store.applyPersonalRules(to: TextCleanup.clean(result.transcript))
         let duration = Date().timeIntervalSince(syncStartedAt ?? Date())
         syncIsRecording = false
         syncStartedAt = nil
         syncMeterView?.update(level: 0)
 
         if !cleaned.isEmpty {
-            store.addVoiceSyncSample(prompt: currentSyncPrompt, transcript: cleaned, duration: duration)
+            store.addVoiceSyncSample(prompt: currentSyncPrompt, transcript: cleaned, duration: duration, audioURL: result.audioURL)
+            syncVoicePlaybackStatus = result.audioURL == nil
+                ? "Saved transcript-only sample. Use a local recording engine for audio playback."
+                : "Saved voice sample with local audio."
             syncPromptIndex = min(syncPromptIndex + 1, Self.syncPrompts.count - 1)
         } else {
             NSSound.beep()
+            syncVoicePlaybackStatus = "No speech recognized for this sample."
         }
 
         syncLiveTranscript = ""
@@ -4460,9 +4666,153 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
             || lower.contains("sherpa live")
     }
 
+    @objc private func playCurrentVoiceProfile() {
+        guard let sample = latestPlayableVoiceSample else {
+            syncVoicePlaybackStatus = "Record a voice setup phrase before playback."
+            render()
+            NSSound.beep()
+            return
+        }
+        playVoiceProfileSample(sample, statusPrefix: "Playing current voice")
+    }
+
+    @objc private func playVoiceSample(_ sender: NSButton) {
+        guard
+            let rawID = sender.identifier?.rawValue,
+            let id = UUID(uuidString: rawID),
+            let sample = store.voiceSyncSamples.first(where: { $0.id == id })
+        else {
+            NSSound.beep()
+            return
+        }
+        playVoiceProfileSample(sample, statusPrefix: "Playing sample")
+    }
+
+    @objc private func playVoicePromptSample(_ sender: NSButton) {
+        guard
+            let raw = sender.identifier?.rawValue,
+            let indexText = raw.split(separator: "-").last,
+            let index = Int(indexText),
+            Self.syncPrompts.indices.contains(index),
+            let sample = latestVoiceSample(forPrompt: Self.syncPrompts[index])
+        else {
+            NSSound.beep()
+            return
+        }
+        playVoiceProfileSample(sample, statusPrefix: "Playing phrase \(index + 1)")
+    }
+
+    private func playVoiceProfileSample(_ sample: VoiceSyncSample, statusPrefix: String) {
+        guard sampleHasPlayableAudio(sample), let url = sample.audioURL else {
+            syncVoicePlaybackStatus = "This sample has no local audio file."
+            render()
+            NSSound.beep()
+            return
+        }
+        captionPlayback.stop()
+        speechSynthesizer.stopSpeaking()
+        capturePlaybackSound = NSSound(contentsOf: url, byReference: true)
+        if capturePlaybackSound?.play() == true {
+            syncVoicePlaybackStatus = "\(statusPrefix): \(sample.prompt)"
+        } else {
+            syncVoicePlaybackStatus = "Could not play this audio sample."
+            NSSound.beep()
+        }
+        render()
+    }
+
+    @objc private func stopVoiceProfilePlayback() {
+        capturePlaybackSound?.stop()
+        capturePlaybackSound = nil
+        captionPlayback.stop()
+        speechSynthesizer.stopSpeaking()
+        syncVoicePlaybackStatus = "Voice playback stopped."
+        render()
+    }
+
+    @objc private func exportVoiceProfile() {
+        guard !store.voiceSyncSamples.isEmpty else {
+            syncVoicePlaybackStatus = "Record at least one voice sample before export."
+            render()
+            NSSound.beep()
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.title = "Export PadKey Voice Profile"
+        panel.nameFieldStringValue = "PadKey Voice Profile \(Self.exportDateFormatter.string(from: Date())).zip"
+        panel.allowedContentTypes = [.zip]
+        panel.canCreateDirectories = true
+
+        let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self else { return }
+            guard response == .OK, let destination = panel.url else { return }
+            do {
+                let manifest = try self.writeVoiceProfileZip(to: destination)
+                self.syncVoicePlaybackStatus = "Exported \(manifest.samples.count) sample\(manifest.samples.count == 1 ? "" : "s") to \(destination.lastPathComponent)."
+                NSWorkspace.shared.activateFileViewerSelecting([destination])
+            } catch {
+                self.syncVoicePlaybackStatus = "Export failed: \(self.compactStatus(error.localizedDescription))"
+                NSSound.beep()
+            }
+            self.render()
+        }
+
+        if let window {
+            panel.beginSheetModal(for: window, completionHandler: completion)
+        } else {
+            completion(panel.runModal())
+        }
+    }
+
+    private func writeVoiceProfileZip(to destination: URL) throws -> VoiceProfileExportManifest {
+        let fileManager = FileManager.default
+        let tempRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("padkey-voice-profile-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fileManager.removeItem(at: tempRoot) }
+
+        let exportDirectory = tempRoot.appendingPathComponent("PadKey Voice Profile", isDirectory: true)
+        let manifest = try VoiceProfileExportService.exportDirectory(
+            samples: store.voiceSyncSamples,
+            dictionary: store.snapshot.dictionary,
+            learnedPhrases: store.learnedPhrases,
+            constantPhrases: Self.syncPrompts,
+            outputDirectory: exportDirectory
+        )
+
+        if fileManager.fileExists(atPath: destination.path) {
+            try fileManager.removeItem(at: destination)
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        process.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", exportDirectory.path, destination.path]
+        try process.run()
+        process.waitUntilExit()
+        if process.terminationStatus != 0 {
+            throw VoiceProfileZipError.failed(Int(process.terminationStatus))
+        }
+        return manifest
+    }
+
     @objc private func nextSyncPhrase() {
         guard !syncIsRecording else { return }
         syncPromptIndex = (syncPromptIndex + 1) % Self.syncPrompts.count
+        render()
+    }
+
+    @objc private func selectSyncPrompt(_ sender: NSButton) {
+        guard
+            !syncIsRecording,
+            let raw = sender.identifier?.rawValue,
+            let indexText = raw.split(separator: "-").last,
+            let index = Int(indexText),
+            Self.syncPrompts.indices.contains(index)
+        else {
+            NSSound.beep()
+            return
+        }
+        syncPromptIndex = index
         render()
     }
 
@@ -4919,6 +5269,12 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         let formatter = DateFormatter()
         formatter.timeStyle = .short
         formatter.dateStyle = .none
+        return formatter
+    }()
+
+    private static let exportDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
         return formatter
     }()
 

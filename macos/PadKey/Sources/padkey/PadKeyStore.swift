@@ -248,14 +248,15 @@ final class PadKeyStore {
     }
 
     @discardableResult
-    func addVoiceSyncSample(prompt: String, transcript: String, duration: TimeInterval) -> VoiceSyncSample {
+    func addVoiceSyncSample(prompt: String, transcript: String, duration: TimeInterval, audioURL: URL? = nil) -> VoiceSyncSample {
         let sample = VoiceSyncSample(
             id: UUID(),
             createdAt: Date(),
             prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
             transcript: transcript.trimmingCharacters(in: .whitespacesAndNewlines),
             wordCount: Self.wordCount(transcript),
-            duration: duration
+            duration: duration,
+            audioPath: audioURL?.path
         )
 
         var samples = voiceSyncSamples
@@ -760,6 +761,12 @@ struct VoiceSyncSample: Codable, Identifiable {
     let transcript: String
     let wordCount: Int
     let duration: TimeInterval
+    let audioPath: String?
+
+    var audioURL: URL? {
+        guard let audioPath, !audioPath.isEmpty else { return nil }
+        return URL(fileURLWithPath: audioPath)
+    }
 }
 
 struct LearnedPhrase: Codable, Identifiable, Equatable {
