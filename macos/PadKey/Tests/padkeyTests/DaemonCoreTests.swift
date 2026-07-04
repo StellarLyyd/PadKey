@@ -1158,6 +1158,12 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(plan.actions.first?.tool, .click)
         XCTAssertEqual(plan.actions.first?.target, "New Chat")
         XCTAssertEqual(plan.supportTier, .assisted)
+        XCTAssertEqual(plan.visualContract?.steps.count, 1)
+        XCTAssertEqual(plan.visualContract?.steps.first?.tool, .click)
+        XCTAssertTrue(plan.visualContract?.steps.first?.resolutionStrategies.contains(.accessibilityExactLabel) == true)
+        XCTAssertTrue(plan.visualContract?.steps.first?.resolutionStrategies.contains(.screenOCR) == true)
+        XCTAssertTrue(plan.visualContract?.steps.first?.recoveryStrategies.contains(.usePointerFallback) == true)
+        XCTAssertTrue(ComputerUsePlanSimulator.verify(plan).ok)
     }
 
     func testDeterministicPlannerHandlesTapVisibleControl() throws {
@@ -1181,6 +1187,113 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(plan.actions.first?.tool, .click)
         XCTAssertEqual(plan.actions.first?.target, "New Chat button")
         XCTAssertEqual(plan.supportTier, .assisted)
+        XCTAssertEqual(plan.visualContract?.steps.first?.targetDescription, "New Chat button")
+    }
+
+    func testVisibleActionContractAdaptsWhenScreenRecordingIsMissing() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "click the continue button",
+            accessMode: .approveForMe,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "Codex",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .assisted,
+                accessibilityElementCount: 100,
+                focusedElementDescription: nil,
+                screenRecordingGranted: false,
+                ocrSummary: nil
+            )
+        ))
+
+        let step = try XCTUnwrap(plan.visualContract?.steps.first)
+        XCTAssertEqual(step.tool, .click)
+        XCTAssertFalse(step.resolutionStrategies.contains(.screenOCR))
+        XCTAssertFalse(step.resolutionStrategies.contains(.screenshotVision))
+        XCTAssertTrue(step.recoveryStrategies.contains(.requestScreenRecordingPermission))
+        XCTAssertTrue(step.recoveryStrategies.contains(.retryAccessibility))
+    }
+
+    func testTypeTextPlanIncludesFocusedElementRecoveryContract() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "please type Hello PadKey",
+            accessMode: .fullAccess,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "TextEdit",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .assisted,
+                accessibilityElementCount: 20,
+                focusedElementDescription: "text area",
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        let step = try XCTUnwrap(plan.visualContract?.steps.first)
+        XCTAssertEqual(step.tool, .typeText)
+        XCTAssertEqual(step.targetDescription, "focused text entry")
+        XCTAssertTrue(step.resolutionStrategies.contains(.focusedElement))
+        XCTAssertTrue(step.verificationSignals.contains(.visibleTextChanged))
+        XCTAssertTrue(step.recoveryStrategies.contains(.askClarification))
+        XCTAssertTrue(ComputerUsePlanSimulator.verify(plan).ok)
+    }
+
+    func testVisualContractValidationRejectsMismatchedAction() {
+        let badContract = ComputerUseVisualActionContract(
+            summary: "Bad contract",
+            steps: [
+                ComputerUseVisualActionStep(
+                    actionIndex: 1,
+                    tool: .typeText,
+                    targetDescription: "New Chat",
+                    resolutionStrategies: [.focusedElement],
+                    verificationSignals: [.keyboardEventPosted],
+                    recoveryStrategies: [.reobserve],
+                    failureKind: .verificationFailed
+                )
+            ]
+        )
+        let plan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Clicking.",
+            actions: [ComputerUseAction(tool: .click, target: "New Chat")],
+            risk: .reversible,
+            requiresApproval: false,
+            supportTier: .assisted,
+            reason: "Malformed contract",
+            visualContract: badContract
+        )
+
+        let report = ComputerUsePlanSimulator.verify(plan)
+        XCTAssertFalse(report.ok)
+        XCTAssertTrue(report.failures.contains { $0.contains("Visual contract failed") && $0.contains("expects typeText") })
+    }
+
+    func testWorkflowDecomposerPlanCarriesVisualContractsForMultiStepBrowserWork() {
+        let decomposition = WorkflowDecomposer.decompose(
+            instruction: "open two Chrome windows side by side, put YouTube on the left and Google grocery stores near me on the right",
+            accessMode: .fullAccess,
+            observation: ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "PadKey",
+                bundleIdentifier: nil,
+                processIdentifier: nil,
+                supportTier: .fullySupported,
+                accessibilityElementCount: 20,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        )
+
+        let plan = decomposition.computerUsePlan()
+        XCTAssertEqual(plan.type, .multiStepPlan)
+        XCTAssertTrue(plan.visualContract?.steps.contains { $0.tool == .newWindow && $0.verificationSignals.contains(.windowCreated) } == true)
+        XCTAssertTrue(plan.visualContract?.steps.contains { $0.tool == .openURL && $0.verificationSignals.contains(.urlOrPageVisible) } == true)
+        XCTAssertTrue(ComputerUsePlanSimulator.verify(plan).ok)
     }
 
     func testDeterministicPlannerReobservesInvisibleTargets() throws {

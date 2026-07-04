@@ -580,7 +580,7 @@ private final class PadKeyDaemon {
             risk: risk,
             supportTier: observation.supportTier
         )
-        let plan = ComputerUsePlan(
+        var plan = ComputerUsePlan(
             type: type,
             spoken: spoken,
             actions: actions,
@@ -589,6 +589,10 @@ private final class PadKeyDaemon {
             requiresApproval: requiresApproval,
             supportTier: observation.supportTier,
             reason: "\(fallbackReason): \(draft.reason?.nilIfBlank ?? "model returned typed JSON")"
+        )
+        plan.visualContract = ComputerUseVisualActionContractBuilder.contract(
+            for: plan,
+            observation: observation
         )
         do {
             try ProductionSafetyPolicy.validate(plan)

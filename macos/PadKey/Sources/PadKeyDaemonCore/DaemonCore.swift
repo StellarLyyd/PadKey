@@ -373,6 +373,7 @@ public struct ComputerUsePlan: Codable, Equatable {
     public var requiresApproval: Bool
     public var supportTier: AppSupportTier
     public var reason: String
+    public var visualContract: ComputerUseVisualActionContract?
 
     public init(
         type: ComputerUsePlanType,
@@ -382,7 +383,8 @@ public struct ComputerUsePlan: Codable, Equatable {
         risk: ComputerUseRisk,
         requiresApproval: Bool,
         supportTier: AppSupportTier,
-        reason: String
+        reason: String,
+        visualContract: ComputerUseVisualActionContract? = nil
     ) {
         self.type = type
         self.spoken = spoken
@@ -392,6 +394,7 @@ public struct ComputerUsePlan: Codable, Equatable {
         self.requiresApproval = requiresApproval
         self.supportTier = supportTier
         self.reason = reason
+        self.visualContract = visualContract
     }
 }
 
@@ -554,6 +557,325 @@ public enum ComputerUseFailureKind: String, Codable, CaseIterable, Equatable {
     case unknown
 }
 
+public enum ComputerUseVisualResolutionStrategy: String, Codable, CaseIterable, Equatable {
+    case accessibilityExactLabel
+    case accessibilityFuzzyLabel
+    case focusedElement
+    case screenOCR
+    case screenshotVision
+    case normalizedCoordinate
+    case keyboardShortcut
+    case frontmostWindow
+    case pointerFallback
+}
+
+public enum ComputerUseVisualVerificationSignal: String, Codable, CaseIterable, Equatable {
+    case accessibilityActionSucceeded
+    case focusedElementChanged
+    case keyboardEventPosted
+    case pointerEventPosted
+    case frontmostApplicationChanged
+    case windowCreated
+    case windowFrameChanged
+    case urlOrPageVisible
+    case visibleTextChanged
+    case screenChanged
+    case ocrContainsTarget
+}
+
+public enum ComputerUseVisualRecoveryStrategy: String, Codable, CaseIterable, Equatable {
+    case reobserve
+    case retryAccessibility
+    case usePointerFallback
+    case useKeyboardFallback
+    case askClarification
+    case requestAccessibilityPermission
+    case requestScreenRecordingPermission
+    case requireApproval
+    case markUnsupported
+}
+
+public struct ComputerUseVisualActionStep: Codable, Equatable {
+    public var actionIndex: Int
+    public var tool: ComputerUseActionTool
+    public var targetDescription: String
+    public var resolutionStrategies: [ComputerUseVisualResolutionStrategy]
+    public var fallbackAction: ComputerUseAction?
+    public var verificationSignals: [ComputerUseVisualVerificationSignal]
+    public var recoveryStrategies: [ComputerUseVisualRecoveryStrategy]
+    public var failureKind: ComputerUseFailureKind
+
+    public init(
+        actionIndex: Int,
+        tool: ComputerUseActionTool,
+        targetDescription: String,
+        resolutionStrategies: [ComputerUseVisualResolutionStrategy],
+        fallbackAction: ComputerUseAction? = nil,
+        verificationSignals: [ComputerUseVisualVerificationSignal],
+        recoveryStrategies: [ComputerUseVisualRecoveryStrategy],
+        failureKind: ComputerUseFailureKind
+    ) {
+        self.actionIndex = actionIndex
+        self.tool = tool
+        self.targetDescription = targetDescription
+        self.resolutionStrategies = resolutionStrategies
+        self.fallbackAction = fallbackAction
+        self.verificationSignals = verificationSignals
+        self.recoveryStrategies = recoveryStrategies
+        self.failureKind = failureKind
+    }
+}
+
+public struct ComputerUseVisualActionContract: Codable, Equatable {
+    public var summary: String
+    public var maxReobservations: Int
+    public var steps: [ComputerUseVisualActionStep]
+
+    public init(summary: String, maxReobservations: Int = 2, steps: [ComputerUseVisualActionStep]) {
+        self.summary = summary
+        self.maxReobservations = maxReobservations
+        self.steps = steps
+    }
+}
+
+public enum ComputerUseVisualActionContractBuilder {
+    public static func contract(
+        for plan: ComputerUsePlan,
+        observation: ObservationSnapshot? = nil
+    ) -> ComputerUseVisualActionContract? {
+        guard plan.type == .actionPlan || plan.type == .multiStepPlan else { return nil }
+        let steps = plan.actions.enumerated().compactMap { index, action in
+            visualStep(for: action, actionIndex: index + 1, observation: observation)
+        }
+        guard !steps.isEmpty else { return nil }
+        return ComputerUseVisualActionContract(
+            summary: "Resolve visible targets, verify each GUI effect, and recover by re-observing or asking when confidence is low.",
+            maxReobservations: 2,
+            steps: steps
+        )
+    }
+
+    public static func validationFailures(
+        for contract: ComputerUseVisualActionContract,
+        plan: ComputerUsePlan
+    ) -> [String] {
+        var failures: [String] = []
+        if contract.steps.isEmpty {
+            failures.append("Visual action contract has no steps.")
+        }
+        for step in contract.steps {
+            guard plan.actions.indices.contains(step.actionIndex - 1) else {
+                failures.append("Visual contract step \(step.actionIndex) points outside the plan actions.")
+                continue
+            }
+            let action = plan.actions[step.actionIndex - 1]
+            if action.tool != step.tool {
+                failures.append("Visual contract step \(step.actionIndex) expects \(step.tool.rawValue), but plan action is \(action.tool.rawValue).")
+            }
+            if step.targetDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                failures.append("Visual contract step \(step.actionIndex) has no target description.")
+            }
+            if step.resolutionStrategies.isEmpty {
+                failures.append("Visual contract step \(step.actionIndex) has no resolution strategy.")
+            }
+            if step.verificationSignals.isEmpty {
+                failures.append("Visual contract step \(step.actionIndex) has no verification signal.")
+            }
+            if step.recoveryStrategies.isEmpty {
+                failures.append("Visual contract step \(step.actionIndex) has no recovery strategy.")
+            }
+        }
+        return failures
+    }
+
+    private static func visualStep(
+        for action: ComputerUseAction,
+        actionIndex: Int,
+        observation: ObservationSnapshot?
+    ) -> ComputerUseVisualActionStep? {
+        let screenAvailable = observation?.screenRecordingGranted ?? true
+        let hasAccessibilityContext = observation?.accessibilityElementCount.map { $0 > 0 } ?? true
+        switch action.tool {
+        case .click, .focus, .setValue, .selectOption:
+            let strategies = visibleTargetStrategies(
+                screenAvailable: screenAvailable,
+                hasAccessibilityContext: hasAccessibilityContext
+            )
+            return ComputerUseVisualActionStep(
+                actionIndex: actionIndex,
+                tool: action.tool,
+                targetDescription: action.target ?? "visible control",
+                resolutionStrategies: strategies,
+                fallbackAction: screenAvailable ? ComputerUseAction(tool: .reobserve) : nil,
+                verificationSignals: verificationSignals(for: action.tool),
+                recoveryStrategies: visibleTargetRecovery(screenAvailable: screenAvailable, hasAccessibilityContext: hasAccessibilityContext),
+                failureKind: .missingVisibleTarget
+            )
+        case .mouseMove, .mouseClick, .doubleClick, .rightClick:
+            return ComputerUseVisualActionStep(
+                actionIndex: actionIndex,
+                tool: action.tool,
+                targetDescription: coordinateDescription(action),
+                resolutionStrategies: screenAvailable ? [.normalizedCoordinate, .screenshotVision] : [.normalizedCoordinate],
+                fallbackAction: ComputerUseAction(tool: .reobserve),
+                verificationSignals: [.pointerEventPosted, .screenChanged],
+                recoveryStrategies: screenAvailable ? [.reobserve, .askClarification] : [.requestScreenRecordingPermission, .askClarification],
+                failureKind: .verificationFailed
+            )
+        case .drag:
+            return ComputerUseVisualActionStep(
+                actionIndex: actionIndex,
+                tool: action.tool,
+                targetDescription: dragDescription(action),
+                resolutionStrategies: screenAvailable ? [.normalizedCoordinate, .screenshotVision] : [.normalizedCoordinate],
+                fallbackAction: ComputerUseAction(tool: .reobserve),
+                verificationSignals: [.pointerEventPosted, .screenChanged],
+                recoveryStrategies: screenAvailable ? [.reobserve, .askClarification] : [.requestScreenRecordingPermission, .askClarification],
+                failureKind: .verificationFailed
+            )
+        case .typeText:
+            return ComputerUseVisualActionStep(
+                actionIndex: actionIndex,
+                tool: action.tool,
+                targetDescription: "focused text entry",
+                resolutionStrategies: [.focusedElement, .accessibilityFuzzyLabel],
+                fallbackAction: ComputerUseAction(tool: .reobserve),
+                verificationSignals: [.keyboardEventPosted, .visibleTextChanged],
+                recoveryStrategies: hasAccessibilityContext ? [.reobserve, .askClarification] : [.requestAccessibilityPermission, .askClarification],
+                failureKind: .verificationFailed
+            )
+        case .scroll:
+            return ComputerUseVisualActionStep(
+                actionIndex: actionIndex,
+                tool: action.tool,
+                targetDescription: "scroll \(action.direction ?? "visible content")",
+                resolutionStrategies: screenAvailable ? [.focusedElement, .screenshotVision] : [.focusedElement],
+                fallbackAction: ComputerUseAction(tool: .reobserve),
+                verificationSignals: [.screenChanged],
+                recoveryStrategies: screenAvailable ? [.reobserve, .askClarification] : [.requestScreenRecordingPermission, .askClarification],
+                failureKind: .verificationFailed
+            )
+        case .shortcut, .keyPress:
+            return ComputerUseVisualActionStep(
+                actionIndex: actionIndex,
+                tool: action.tool,
+                targetDescription: action.key ?? "keyboard command",
+                resolutionStrategies: [.keyboardShortcut, .focusedElement],
+                fallbackAction: ComputerUseAction(tool: .reobserve),
+                verificationSignals: [.keyboardEventPosted, .screenChanged],
+                recoveryStrategies: [.reobserve, .askClarification],
+                failureKind: .verificationFailed
+            )
+        case .newWindow:
+            return ComputerUseVisualActionStep(
+                actionIndex: actionIndex,
+                tool: action.tool,
+                targetDescription: action.value ?? "frontmost app window",
+                resolutionStrategies: [.frontmostWindow, .keyboardShortcut],
+                fallbackAction: ComputerUseAction(tool: .reobserve),
+                verificationSignals: [.windowCreated],
+                recoveryStrategies: [.reobserve, .retryAccessibility],
+                failureKind: .verificationFailed
+            )
+        case .openURL:
+            return ComputerUseVisualActionStep(
+                actionIndex: actionIndex,
+                tool: action.tool,
+                targetDescription: action.value ?? "browser destination",
+                resolutionStrategies: [.frontmostWindow, .keyboardShortcut],
+                fallbackAction: ComputerUseAction(tool: .reobserve),
+                verificationSignals: [.urlOrPageVisible, .visibleTextChanged],
+                recoveryStrategies: [.reobserve, .useKeyboardFallback, .askClarification],
+                failureKind: .verificationFailed
+            )
+        case .tileWindow:
+            return ComputerUseVisualActionStep(
+                actionIndex: actionIndex,
+                tool: action.tool,
+                targetDescription: action.value ?? "window placement",
+                resolutionStrategies: [.frontmostWindow, .accessibilityExactLabel],
+                fallbackAction: ComputerUseAction(tool: .reobserve),
+                verificationSignals: [.windowFrameChanged],
+                recoveryStrategies: [.reobserve, .retryAccessibility],
+                failureKind: .verificationFailed
+            )
+        case .screenshot, .ocrQuery, .curateVisibleContent:
+            return ComputerUseVisualActionStep(
+                actionIndex: actionIndex,
+                tool: action.tool,
+                targetDescription: action.value ?? action.target ?? "visible screen content",
+                resolutionStrategies: screenAvailable ? [.screenshotVision, .screenOCR] : [],
+                fallbackAction: screenAvailable ? nil : ComputerUseAction(tool: .reobserve),
+                verificationSignals: action.tool == .screenshot ? [.screenChanged] : [.ocrContainsTarget],
+                recoveryStrategies: screenAvailable ? [.reobserve] : [.requestScreenRecordingPermission, .askClarification],
+                failureKind: screenAvailable ? .verificationFailed : .permissionMissing
+            )
+        case .openApp, .switchApp, .wait, .reobserve:
+            return nil
+        }
+    }
+
+    private static func visibleTargetStrategies(
+        screenAvailable: Bool,
+        hasAccessibilityContext: Bool
+    ) -> [ComputerUseVisualResolutionStrategy] {
+        var strategies: [ComputerUseVisualResolutionStrategy] = []
+        if hasAccessibilityContext {
+            strategies.append(contentsOf: [.accessibilityExactLabel, .accessibilityFuzzyLabel])
+        }
+        if screenAvailable {
+            strategies.append(contentsOf: [.screenOCR, .screenshotVision, .pointerFallback])
+        }
+        if strategies.isEmpty {
+            strategies.append(.accessibilityFuzzyLabel)
+        }
+        return strategies
+    }
+
+    private static func visibleTargetRecovery(
+        screenAvailable: Bool,
+        hasAccessibilityContext: Bool
+    ) -> [ComputerUseVisualRecoveryStrategy] {
+        var recovery: [ComputerUseVisualRecoveryStrategy] = [.reobserve]
+        if hasAccessibilityContext {
+            recovery.append(.retryAccessibility)
+        } else {
+            recovery.append(.requestAccessibilityPermission)
+        }
+        if screenAvailable {
+            recovery.append(.usePointerFallback)
+        } else {
+            recovery.append(.requestScreenRecordingPermission)
+        }
+        recovery.append(.askClarification)
+        return recovery
+    }
+
+    private static func verificationSignals(for tool: ComputerUseActionTool) -> [ComputerUseVisualVerificationSignal] {
+        switch tool {
+        case .focus:
+            return [.focusedElementChanged]
+        case .setValue, .selectOption:
+            return [.accessibilityActionSucceeded, .visibleTextChanged]
+        default:
+            return [.accessibilityActionSucceeded, .screenChanged]
+        }
+    }
+
+    private static func coordinateDescription(_ action: ComputerUseAction) -> String {
+        "x=\(numberDescription(action.x)) y=\(numberDescription(action.y))"
+    }
+
+    private static func dragDescription(_ action: ComputerUseAction) -> String {
+        "\(coordinateDescription(action)) to x=\(numberDescription(action.endX)) y=\(numberDescription(action.endY))"
+    }
+
+    private static func numberDescription(_ value: Double?) -> String {
+        guard let value else { return "unknown" }
+        return String(value)
+    }
+}
+
 public struct ComputerUseActionEvidence: Codable, Equatable {
     public var turnIndex: Int
     public var actionIndex: Int?
@@ -640,6 +962,7 @@ public enum ComputerUseLoopAnalyzer {
         [
             plan.type.rawValue,
             plan.actions.map(actionSignature).joined(separator: "|"),
+            plan.visualContract.map(visualContractSignature) ?? "",
             plan.risk.rawValue,
             plan.supportTier.rawValue
         ].joined(separator: "::")
@@ -658,6 +981,19 @@ public enum ComputerUseLoopAnalyzer {
         parts.append(action.endX.map { String($0) } ?? "")
         parts.append(action.endY.map { String($0) } ?? "")
         return parts.joined(separator: "::")
+    }
+
+    private static func visualContractSignature(_ contract: ComputerUseVisualActionContract) -> String {
+        contract.steps.map { step in
+            [
+                String(step.actionIndex),
+                step.tool.rawValue,
+                step.targetDescription,
+                step.resolutionStrategies.map(\.rawValue).joined(separator: ","),
+                step.verificationSignals.map(\.rawValue).joined(separator: ","),
+                step.recoveryStrategies.map(\.rawValue).joined(separator: ",")
+            ].joined(separator: ":")
+        }.joined(separator: "|")
     }
 }
 
@@ -1257,6 +1593,11 @@ public enum ComputerUsePlanSimulator {
         if plan.risk >= .communication && !plan.requiresApproval {
             failures.append("Communication-risk plans must require approval.")
         }
+        if let visualContract = plan.visualContract {
+            failures.append(contentsOf: ComputerUseVisualActionContractBuilder
+                .validationFailures(for: visualContract, plan: plan)
+                .map { "Visual contract failed: \($0)" })
+        }
 
         if plan.type == .answer || plan.type == .clarification || plan.type == .unsupported {
             if !plan.actions.isEmpty {
@@ -1566,7 +1907,7 @@ public enum DeterministicPlanningGateway {
             risk: risk,
             supportTier: tier
         )
-        let plan = ComputerUsePlan(
+        var plan = ComputerUsePlan(
             type: type,
             spoken: spoken,
             actions: actions,
@@ -1574,6 +1915,10 @@ public enum DeterministicPlanningGateway {
             requiresApproval: requiresApproval,
             supportTier: tier,
             reason: reason
+        )
+        plan.visualContract = ComputerUseVisualActionContractBuilder.contract(
+            for: plan,
+            observation: request.observation
         )
         try ProductionSafetyPolicy.validate(plan)
         return plan

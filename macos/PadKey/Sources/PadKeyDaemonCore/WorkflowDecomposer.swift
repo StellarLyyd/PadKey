@@ -209,7 +209,7 @@ public struct WorkflowDecomposition: Codable, Equatable {
     }
 
     public func computerUsePlan(spoken: String? = nil) -> ComputerUsePlan {
-        ComputerUsePlan(
+        var plan = ComputerUsePlan(
             type: planType,
             spoken: spoken ?? WorkflowDecomposer.spokenSummary(for: self),
             actions: plannerActions,
@@ -218,6 +218,8 @@ public struct WorkflowDecomposition: Codable, Equatable {
             supportTier: supportTier,
             reason: plannerReason
         )
+        plan.visualContract = ComputerUseVisualActionContractBuilder.contract(for: plan)
+        return plan
     }
 }
 
