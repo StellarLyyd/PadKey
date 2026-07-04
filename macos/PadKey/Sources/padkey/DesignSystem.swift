@@ -1,13 +1,13 @@
 import AppKit
 
 enum PadKeyTheme {
-    static let appBackground = NSColor(calibratedRed: 0.965, green: 0.956, blue: 0.935, alpha: 1.0)
-    static let panelBackground = NSColor(calibratedRed: 0.990, green: 0.986, blue: 0.976, alpha: 1.0)
-    static let raisedPanelBackground = NSColor(calibratedRed: 0.982, green: 0.976, blue: 0.958, alpha: 1.0)
-    static let softSurface = NSColor(calibratedRed: 0.935, green: 0.923, blue: 0.895, alpha: 1.0)
-    static let ink = NSColor(calibratedRed: 0.090, green: 0.088, blue: 0.083, alpha: 1.0)
-    static let secondaryInk = NSColor(calibratedRed: 0.420, green: 0.405, blue: 0.380, alpha: 1.0)
-    static let primaryFill = NSColor(calibratedRed: 0.170, green: 0.405, blue: 0.390, alpha: 1.0)
+    static let appBackground = NSColor(calibratedRed: 0.946, green: 0.950, blue: 0.946, alpha: 1.0)
+    static let panelBackground = NSColor(calibratedRed: 0.988, green: 0.989, blue: 0.985, alpha: 1.0)
+    static let raisedPanelBackground = NSColor(calibratedRed: 0.974, green: 0.976, blue: 0.970, alpha: 1.0)
+    static let softSurface = NSColor(calibratedRed: 0.918, green: 0.925, blue: 0.918, alpha: 1.0)
+    static let ink = NSColor(calibratedRed: 0.082, green: 0.086, blue: 0.084, alpha: 1.0)
+    static let secondaryInk = NSColor(calibratedRed: 0.330, green: 0.350, blue: 0.342, alpha: 1.0)
+    static let primaryFill = NSColor(calibratedRed: 0.120, green: 0.360, blue: 0.345, alpha: 1.0)
     static let heroBackground = NSColor(calibratedRed: 0.090, green: 0.088, blue: 0.083, alpha: 1.0)
     static let teal = NSColor(calibratedRed: 0.170, green: 0.405, blue: 0.390, alpha: 1.0)
     static let mint = NSColor(calibratedRed: 0.520, green: 0.780, blue: 0.730, alpha: 1.0)

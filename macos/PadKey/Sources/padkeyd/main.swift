@@ -268,6 +268,25 @@ private final class PadKeyDaemon {
                 sendError(connection, status: 422, code: "LOOP_FAILED", message: error.localizedDescription, origin: request.headers["origin"])
             }
 
+        case ("POST", "/loop/audit"):
+            do {
+                let planRequest = try JSONDecoder().decode(ComputerUsePlanRequest.self, from: request.body)
+                let loop = runLoop(for: planRequest)
+                let response = ComputerUseAuditedLoopResponse(
+                    loop: loop,
+                    report: ComputerUseLoopAuditor.audit(loop)
+                )
+                appendEvent([
+                    "type": "loopAudit",
+                    "ok": loop.ok ? "true" : "false",
+                    "state": loop.finalState.rawValue,
+                    "failures": response.report.failureKinds.map(\.rawValue).joined(separator: ",")
+                ])
+                sendJSON(connection, status: 200, value: response, origin: request.headers["origin"])
+            } catch {
+                sendError(connection, status: 422, code: "LOOP_AUDIT_FAILED", message: error.localizedDescription, origin: request.headers["origin"])
+            }
+
         case ("POST", "/execute"):
             do {
                 let executionRequest = try JSONDecoder().decode(ComputerUseExecutionRequest.self, from: request.body)

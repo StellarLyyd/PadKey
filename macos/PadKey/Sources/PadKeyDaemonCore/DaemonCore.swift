@@ -522,6 +522,90 @@ public struct ComputerUseLoopResponse: Codable, Equatable {
     }
 }
 
+public enum ComputerUseFailureKind: String, Codable, CaseIterable, Equatable {
+    case none
+    case permissionMissing
+    case approvalRequired
+    case clarificationNeeded
+    case unsupportedApp
+    case ambiguousTarget
+    case missingVisibleTarget
+    case unsafeActionBlocked
+    case verificationFailed
+    case plannerExhausted
+    case modelUnavailable
+    case unknown
+}
+
+public struct ComputerUseActionEvidence: Codable, Equatable {
+    public var turnIndex: Int
+    public var actionIndex: Int?
+    public var tool: ComputerUseActionTool?
+    public var target: String?
+    public var expected: String
+    public var observed: String
+    public var verified: Bool
+    public var failureKind: ComputerUseFailureKind?
+
+    public init(
+        turnIndex: Int,
+        actionIndex: Int?,
+        tool: ComputerUseActionTool?,
+        target: String?,
+        expected: String,
+        observed: String,
+        verified: Bool,
+        failureKind: ComputerUseFailureKind? = nil
+    ) {
+        self.turnIndex = turnIndex
+        self.actionIndex = actionIndex
+        self.tool = tool
+        self.target = target
+        self.expected = expected
+        self.observed = observed
+        self.verified = verified
+        self.failureKind = failureKind
+    }
+}
+
+public struct ComputerUseCompletionReport: Codable, Equatable {
+    public var instruction: String
+    public var ok: Bool
+    public var finalState: ComputerUseLoopState
+    public var supportTier: AppSupportTier?
+    public var failureKinds: [ComputerUseFailureKind]
+    public var evidence: [ComputerUseActionEvidence]
+    public var nextStep: String
+
+    public init(
+        instruction: String,
+        ok: Bool,
+        finalState: ComputerUseLoopState,
+        supportTier: AppSupportTier?,
+        failureKinds: [ComputerUseFailureKind],
+        evidence: [ComputerUseActionEvidence],
+        nextStep: String
+    ) {
+        self.instruction = instruction
+        self.ok = ok
+        self.finalState = finalState
+        self.supportTier = supportTier
+        self.failureKinds = failureKinds
+        self.evidence = evidence
+        self.nextStep = nextStep
+    }
+}
+
+public struct ComputerUseAuditedLoopResponse: Codable, Equatable {
+    public var loop: ComputerUseLoopResponse
+    public var report: ComputerUseCompletionReport
+
+    public init(loop: ComputerUseLoopResponse, report: ComputerUseCompletionReport) {
+        self.loop = loop
+        self.report = report
+    }
+}
+
 public enum ComputerUseLoopAnalyzer {
     public static let contextOnlyTools: Set<ComputerUseActionTool> = [.wait, .reobserve]
 
@@ -553,6 +637,212 @@ public enum ComputerUseLoopAnalyzer {
             action.key ?? "",
             action.direction ?? ""
         ].joined(separator: "::")
+    }
+}
+
+public enum ComputerUseLoopAuditor {
+    public static func audit(_ response: ComputerUseLoopResponse) -> ComputerUseCompletionReport {
+        let evidence = response.turns.flatMap(evidenceForTurn)
+        let detectedFailures = response.turns.flatMap(failuresForTurn)
+        let finalFailure = failureKind(for: response.finalState, message: response.message)
+        let failures = orderedUnique(
+            (detectedFailures + [finalFailure])
+                .filter { $0 != .none }
+        )
+        let supportTier = response.turns.last?.observation.supportTier
+        return ComputerUseCompletionReport(
+            instruction: response.instruction,
+            ok: response.ok,
+            finalState: response.finalState,
+            supportTier: supportTier,
+            failureKinds: response.ok ? [] : (failures.isEmpty ? [.unknown] : failures),
+            evidence: evidence.isEmpty ? fallbackEvidence(response) : evidence,
+            nextStep: nextStep(for: response, failures: failures)
+        )
+    }
+
+    private static func evidenceForTurn(_ turn: ComputerUseLoopTurn) -> [ComputerUseActionEvidence] {
+        if let execution = turn.execution {
+            return execution.results.enumerated().map { index, result in
+                ComputerUseActionEvidence(
+                    turnIndex: turn.index,
+                    actionIndex: index + 1,
+                    tool: result.action.tool,
+                    target: result.action.target ?? result.action.value ?? result.action.text ?? result.action.key ?? result.action.direction,
+                    expected: expectedDescription(for: result.action),
+                    observed: result.message,
+                    verified: result.verified && result.state == .succeeded,
+                    failureKind: result.verified && result.state == .succeeded ? nil : failureKind(for: result)
+                )
+            }
+        }
+
+        return [
+            ComputerUseActionEvidence(
+                turnIndex: turn.index,
+                actionIndex: nil,
+                tool: nil,
+                target: nil,
+                expected: "Loop should move toward the user's instruction.",
+                observed: turn.message,
+                verified: turn.state == .answered,
+                failureKind: turn.state == .answered ? nil : failureKind(for: turn.state, message: turn.message)
+            )
+        ]
+    }
+
+    private static func fallbackEvidence(_ response: ComputerUseLoopResponse) -> [ComputerUseActionEvidence] {
+        [
+            ComputerUseActionEvidence(
+                turnIndex: 0,
+                actionIndex: nil,
+                tool: nil,
+                target: nil,
+                expected: "PadKey should produce observable progress or a typed failure.",
+                observed: response.message,
+                verified: response.ok,
+                failureKind: response.ok ? nil : failureKind(for: response.finalState, message: response.message)
+            )
+        ]
+    }
+
+    private static func failuresForTurn(_ turn: ComputerUseLoopTurn) -> [ComputerUseFailureKind] {
+        var failures: [ComputerUseFailureKind] = []
+        let turnFailure = failureKind(for: turn.state, message: turn.message)
+        if turnFailure != .none {
+            failures.append(turnFailure)
+        }
+        if let execution = turn.execution {
+            failures.append(contentsOf: execution.results.compactMap { result in
+                let kind = failureKind(for: result)
+                return kind == .none ? nil : kind
+            })
+        }
+        return failures
+    }
+
+    private static func expectedDescription(for action: ComputerUseAction) -> String {
+        switch action.tool {
+        case .click, .focus, .setValue, .selectOption:
+            return "\(action.tool.rawValue) visible target '\(action.target ?? "unknown")'"
+        case .typeText:
+            return "type requested text"
+        case .keyPress, .shortcut:
+            return "send key '\(action.key ?? "unknown")'"
+        case .scroll:
+            return "scroll \(action.direction ?? "requested direction")"
+        case .openApp, .switchApp:
+            return "\(action.tool.rawValue) '\(action.value ?? "unknown app")'"
+        case .newWindow:
+            return "create a new window"
+        case .openURL:
+            return "open URL '\(action.value ?? "unknown URL")'"
+        case .tileWindow:
+            return "place window at '\(action.value ?? "requested placement")'"
+        case .wait:
+            return "wait for UI to settle"
+        case .reobserve:
+            return "refresh screen observation"
+        case .screenshot:
+            return "capture the screen"
+        case .ocrQuery:
+            return "read visible text"
+        case .curateVisibleContent:
+            return "curate visible content"
+        }
+    }
+
+    private static func failureKind(for result: ComputerUseActionResult) -> ComputerUseFailureKind {
+        guard result.state != .succeeded || !result.verified else { return .none }
+        return failureKind(forMessage: result.message)
+    }
+
+    private static func failureKind(for state: ComputerUseLoopState, message: String) -> ComputerUseFailureKind {
+        switch state {
+        case .answered, .succeeded:
+            return .none
+        case .approvalRequired:
+            return .approvalRequired
+        case .clarificationNeeded:
+            return .clarificationNeeded
+        case .unsupported:
+            return .unsupportedApp
+        case .maxIterationsReached, .needsReplan:
+            return .plannerExhausted
+        case .failed:
+            return failureKind(forMessage: message)
+        }
+    }
+
+    private static func failureKind(forMessage message: String) -> ComputerUseFailureKind {
+        let lower = message.lowercased()
+        if lower.contains("permission") || lower.contains("accessibility") || lower.contains("screen recording") {
+            return .permissionMissing
+        }
+        if lower.contains("approval is required") {
+            return .approvalRequired
+        }
+        if lower.contains("unsupported") || lower.contains("not controllable") {
+            return .unsupportedApp
+        }
+        if lower.contains("ambiguous") || lower.contains("clarif") || lower.contains("did you mean") {
+            return .ambiguousTarget
+        }
+        if lower.contains("visible") || lower.contains("hidden") || lower.contains("invisible") || lower.contains("could not find") {
+            return .missingVisibleTarget
+        }
+        if lower.contains("unsafe") || lower.contains("hard approval") || lower.contains("destructive") || lower.contains("validation failed") {
+            return .unsafeActionBlocked
+        }
+        if lower.contains("model") || lower.contains("planner") {
+            return .modelUnavailable
+        }
+        if lower.contains("verify") || lower.contains("failed") || lower.contains("did not complete") {
+            return .verificationFailed
+        }
+        return .unknown
+    }
+
+    private static func nextStep(
+        for response: ComputerUseLoopResponse,
+        failures: [ComputerUseFailureKind]
+    ) -> String {
+        if response.ok {
+            return "No recovery needed; the loop produced verified completion or an answer."
+        }
+        let primary = failures.first ?? failureKind(for: response.finalState, message: response.message)
+        switch primary {
+        case .permissionMissing:
+            return "Open PadKey permissions and grant the missing macOS permission, then retry the same instruction."
+        case .approvalRequired:
+            return "Ask the user for explicit approval before continuing this action."
+        case .clarificationNeeded, .ambiguousTarget:
+            return "Ask a short clarification with concrete visible choices."
+        case .unsupportedApp:
+            return "Switch to read-only guidance or mark this app workflow as unsupported until a support path exists."
+        case .missingVisibleTarget:
+            return "Re-observe the screen, use OCR/AX to find a visible target, or ask the user to identify the target."
+        case .unsafeActionBlocked:
+            return "Do not continue automatically; require hard confirmation or a safer plan."
+        case .verificationFailed:
+            return "Re-observe and retry through an alternate action path, then verify again."
+        case .plannerExhausted, .modelUnavailable:
+            return "Escalate from deterministic fallback to the local visual planner, or ask the user for the missing screen context."
+        case .none:
+            return "No recovery needed."
+        case .unknown:
+            return "Record the trace and surface the exact failure message to the user."
+        }
+    }
+
+    private static func orderedUnique(_ failures: [ComputerUseFailureKind]) -> [ComputerUseFailureKind] {
+        var seen = Set<ComputerUseFailureKind>()
+        var output: [ComputerUseFailureKind] = []
+        for failure in failures where !seen.contains(failure) {
+            seen.insert(failure)
+            output.append(failure)
+        }
+        return output
     }
 }
 

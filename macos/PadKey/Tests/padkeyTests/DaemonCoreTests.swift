@@ -230,6 +230,115 @@ final class DaemonCoreTests: XCTestCase {
         }
     }
 
+    func testLoopAuditorClassifiesHardApprovalAsTypedFailure() {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "Mail",
+            bundleIdentifier: "com.apple.mail",
+            processIdentifier: nil,
+            supportTier: .assisted,
+            accessibilityElementCount: 100,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+        let plan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Sending the message.",
+            actions: [ComputerUseAction(tool: .click, target: "Send")],
+            risk: .destructive,
+            requiresApproval: true,
+            supportTier: .assisted,
+            reason: "Hard confirm test"
+        )
+        let loop = ComputerUseLoopSimulator.run(
+            instruction: "send the email",
+            accessMode: .fullAccess,
+            plan: plan,
+            observation: observation
+        )
+
+        let report = ComputerUseLoopAuditor.audit(loop)
+
+        XCTAssertFalse(report.ok)
+        XCTAssertEqual(report.finalState, .approvalRequired)
+        XCTAssertEqual(report.failureKinds, [.approvalRequired])
+        XCTAssertTrue(report.nextStep.lowercased().contains("approval"))
+    }
+
+    func testLoopAuditorClassifiesContextOnlyExhaustion() {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "Codex",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .assisted,
+            accessibilityElementCount: 100,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+        let plan = ComputerUsePlan(
+            type: .multiStepPlan,
+            spoken: "I need to inspect the current app before acting.",
+            actions: [ComputerUseAction(tool: .reobserve)],
+            risk: .readOnly,
+            requiresApproval: false,
+            supportTier: .assisted,
+            reason: "Fallback reobserve"
+        )
+        let loop = ComputerUseLoopSimulator.run(
+            instruction: "do the thing over there",
+            accessMode: .approveForMe,
+            plan: plan,
+            observation: observation
+        )
+
+        let report = ComputerUseLoopAuditor.audit(loop)
+
+        XCTAssertFalse(report.ok)
+        XCTAssertEqual(report.finalState, .maxIterationsReached)
+        XCTAssertTrue(report.failureKinds.contains(.plannerExhausted))
+        XCTAssertTrue(report.evidence.contains { $0.failureKind == .plannerExhausted })
+    }
+
+    func testLoopAuditorKeepsVerifiedActionEvidenceForSuccess() {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "PadKey",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .fullySupported,
+            accessibilityElementCount: 10,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+        let plan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "Opening Safari.",
+            actions: [ComputerUseAction(tool: .openApp, value: "Safari")],
+            risk: .reversible,
+            requiresApproval: false,
+            supportTier: .fullySupported,
+            reason: "Open app"
+        )
+        let loop = ComputerUseLoopSimulator.run(
+            instruction: "open Safari",
+            accessMode: .approveForMe,
+            plan: plan,
+            observation: observation
+        )
+
+        let report = ComputerUseLoopAuditor.audit(loop)
+
+        XCTAssertTrue(report.ok)
+        XCTAssertTrue(report.failureKinds.isEmpty)
+        XCTAssertEqual(report.evidence.first?.tool, .openApp)
+        XCTAssertEqual(report.evidence.first?.target, "Safari")
+        XCTAssertEqual(report.evidence.first?.verified, true)
+    }
+
     func testDeterministicPlannerHandlesOpenUpAndBringUpAppPhrases() throws {
         let observation = ObservationSnapshot(
             capturedAt: Date(),

@@ -932,7 +932,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     private func renderAgentControl() {
         contentStack.addArrangedSubview(agentRuntimeHeader())
         contentStack.addArrangedSubview(agentCapabilityStrip())
-        contentStack.addArrangedSubview(accessModePanel())
+        contentStack.addArrangedSubview(agentAccessModePanel())
         contentStack.addArrangedSubview(agentNativeRuntimePanel())
         contentStack.addArrangedSubview(agentRealtimeStackPanel())
         contentStack.addArrangedSubview(agentCommandComposer())
@@ -1302,20 +1302,25 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     private func actionRow(_ values: [String], isHeader: Bool) -> NSView {
         let row = NSStackView()
         row.orientation = .horizontal
+        row.alignment = .top
         row.spacing = 8
         row.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
         row.translatesAutoresizingMaskIntoConstraints = false
         row.widthAnchor.constraint(equalToConstant: 760).isActive = true
-        let widths: [CGFloat] = values.count == 4 ? [146, 246, 220, 86] : [96, 148, 164, 86, 96, 70]
+        let widths: [CGFloat] = values.count == 4 ? [154, 218, 230, 104] : [96, 148, 164, 86, 96, 70]
         for (index, value) in values.enumerated() {
             let label = NSTextField(wrappingLabelWithString: value)
-            label.font = .systemFont(ofSize: isHeader ? 11 : 10, weight: isHeader ? .bold : .medium)
+            label.font = .systemFont(ofSize: isHeader ? 11 : 11, weight: isHeader ? .bold : .medium)
             if !isHeader, index == values.count - 1 {
                 label.textColor = statusColor(value)
             } else {
                 label.textColor = isHeader ? PadKeyTheme.ink : PadKeyTheme.secondaryInk
             }
-            label.maximumNumberOfLines = 3
+            label.maximumNumberOfLines = isHeader ? 1 : 4
+            label.lineBreakMode = .byWordWrapping
+            label.cell?.wraps = true
+            label.cell?.usesSingleLineMode = false
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             label.translatesAutoresizingMaskIntoConstraints = false
             label.widthAnchor.constraint(equalToConstant: widths[min(index, widths.count - 1)]).isActive = true
             row.addArrangedSubview(label)
@@ -1460,6 +1465,8 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
     }
 
     private func agentRuntimeHeader() -> NSView {
+        let state = commandCoordinator.snapshot
+        let mode = store.pipelineSettings.effectiveAccessMode
         let panel = RoundedView(
             fillColor: PadKeyTheme.panelBackground,
             radius: 8,
@@ -1468,50 +1475,49 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         )
         panel.translatesAutoresizingMaskIntoConstraints = false
         panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
-        panel.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
 
-        let badge = NSTextField(labelWithString: "RUNTIME")
-        badge.font = .systemFont(ofSize: 11, weight: .bold)
-        badge.textColor = .white
-        badge.alignment = .center
-        badge.wantsLayer = true
-        badge.layer?.backgroundColor = PadKeyTheme.primaryFill.cgColor
-        badge.layer?.cornerRadius = 6
-        badge.translatesAutoresizingMaskIntoConstraints = false
-        badge.widthAnchor.constraint(equalToConstant: 78).isActive = true
-        badge.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        let headerLine = NSStackView()
+        headerLine.orientation = .horizontal
+        headerLine.alignment = .centerY
+        headerLine.spacing = 10
+        headerLine.translatesAutoresizingMaskIntoConstraints = false
+        headerLine.widthAnchor.constraint(equalToConstant: 724).isActive = true
 
-        let headline = NSTextField(wrappingLabelWithString: "Whole-Mac voice control")
-        headline.font = .systemFont(ofSize: 22, weight: .bold)
+        let headline = NSTextField(labelWithString: "Agent Control")
+        headline.font = .systemFont(ofSize: 20, weight: .bold)
         headline.textColor = PadKeyTheme.ink
-        headline.maximumNumberOfLines = 2
+        headerLine.addArrangedSubview(headline)
+        headerLine.addArrangedSubview(NSView())
+        headerLine.addArrangedSubview(agentStatusBadge(state.status))
+        headerLine.addArrangedSubview(agentStatusBadge(PermissionHelper.isAccessibilityTrusted ? "Accessibility ready" : "Needs Accessibility"))
 
-        let body = NSTextField(wrappingLabelWithString: "No wake phrase. Speech is cleaned, routed through local intent/planning, then executed through Accessibility with the selected approval mode.")
-        body.font = .systemFont(ofSize: 13, weight: .semibold)
+        let body = NSTextField(wrappingLabelWithString: "Native command routing for the selected PadKey input. It runs when you invoke capture; there is no background wake phrase.")
+        body.font = .systemFont(ofSize: 12, weight: .medium)
         body.textColor = PadKeyTheme.secondaryInk
         body.maximumNumberOfLines = 2
 
-        let source = NSTextField(labelWithString: "\(store.selectedInputSource.displayName)  •  \(store.pipelineSettings.effectiveAccessMode.title)")
-        source.font = .systemFont(ofSize: 12, weight: .bold)
-        source.textColor = PadKeyTheme.teal
+        let rows = settingsDetailRows([
+            ("Input", store.selectedInputSource.displayName),
+            ("Activation", "Hold fn or Option-Space, then release to transcribe and route."),
+            ("Approval", "\(mode.title): \(mode.detail)"),
+            ("Command path", "Clean speech, classify intent, inspect app state when permitted, then run deterministic actions.")
+        ], width: 724, spacing: 8, labelWidth: 116)
 
-        [badge, headline, body, source].forEach {
-            panel.addSubview($0)
-            $0.translatesAutoresizingMaskIntoConstraints = false
-        }
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .width
+        stack.spacing = 12
+        stack.addArrangedSubview(headerLine)
+        stack.addArrangedSubview(body)
+        stack.addArrangedSubview(rows)
 
+        panel.addSubview(stack)
+        stack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            badge.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 18),
-            badge.topAnchor.constraint(equalTo: panel.topAnchor, constant: 18),
-            headline.leadingAnchor.constraint(equalTo: badge.leadingAnchor),
-            headline.trailingAnchor.constraint(lessThanOrEqualTo: panel.trailingAnchor, constant: -22),
-            headline.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 12),
-            body.leadingAnchor.constraint(equalTo: headline.leadingAnchor),
-            body.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -18),
-            body.topAnchor.constraint(equalTo: headline.bottomAnchor, constant: 8),
-            source.leadingAnchor.constraint(equalTo: headline.leadingAnchor),
-            source.topAnchor.constraint(equalTo: body.bottomAnchor, constant: 10),
-            source.bottomAnchor.constraint(lessThanOrEqualTo: panel.bottomAnchor, constant: -16)
+            stack.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -18),
+            stack.topAnchor.constraint(equalTo: panel.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -18)
         ])
 
         return panel
@@ -1519,43 +1525,108 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
 
     private func agentCapabilityStrip() -> NSView {
         let accessMode = store.pipelineSettings.effectiveAccessMode
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.spacing = 10
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.widthAnchor.constraint(equalToConstant: 760).isActive = true
+        let panel = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 8, strokeColor: NSColor.separatorColor.withAlphaComponent(0.36), strokeWidth: 1)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
 
-        row.addArrangedSubview(agentCapabilityTile(
-            value: "No wake",
-            label: "Activation",
-            detail: "Command mode listens for intent, not a magic phrase",
-            accent: PadKeyTheme.teal
-        ))
-        row.addArrangedSubview(agentCapabilityTile(
-            value: "Clean",
-            label: "Speech text",
-            detail: "Filler words, punctuation, and personal terms",
-            accent: PadKeyTheme.mint
-        ))
-        row.addArrangedSubview(agentCapabilityTile(
-            value: "Local",
-            label: "AI brain",
-            detail: "Prefers MLX-tagged Ollama models on M5",
-            accent: PadKeyTheme.purple
-        ))
-        row.addArrangedSubview(agentCapabilityTile(
-            value: PermissionHelper.isAccessibilityTrusted ? "Ready" : "Needed",
-            label: "Accessibility",
-            detail: PermissionHelper.isAccessibilityTrusted ? "Native actions can run" : "Grant permission to control apps",
-            accent: PermissionHelper.isAccessibilityTrusted ? PadKeyTheme.teal : PadKeyTheme.amber
-        ))
-        row.addArrangedSubview(agentCapabilityTile(
-            value: accessMode.shortTitle,
-            label: "Access",
-            detail: accessModeTileDetail(accessMode),
-            accent: accessModeAccent(accessMode)
-        ))
-        return row
+        let title = NSTextField(labelWithString: "Current status")
+        title.font = .systemFont(ofSize: 15, weight: .bold)
+        title.textColor = PadKeyTheme.ink
+
+        let leftColumn = settingsDetailRows([
+            ("Activation", "No wake phrase; capture starts from the selected shortcut."),
+            ("Speech", "Cleanup applies punctuation, filler handling, personal terms, and snippets."),
+            ("Local model", "Ollama is used for chat/planning when available; deterministic actions still run without cloud voice APIs.")
+        ], width: 353, spacing: 8, labelWidth: 98)
+
+        let rightColumn = settingsDetailRows([
+            ("Accessibility", PermissionHelper.isAccessibilityTrusted ? "Ready for permitted app actions." : "Permission needed before app control can run."),
+            ("Approval", "\(accessMode.shortTitle): \(accessModeTileDetail(accessMode))"),
+            ("Fallback", store.pipelineSettings.effectiveAgentFallbackEnabled ? "Agent fallback is on when no text field is focused." : "Agent fallback is off; captures save when no field is focused.")
+        ], width: 353, spacing: 8, labelWidth: 98)
+
+        let columns = NSStackView()
+        columns.orientation = .horizontal
+        columns.alignment = .top
+        columns.spacing = 18
+        columns.addArrangedSubview(leftColumn)
+        columns.addArrangedSubview(rightColumn)
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.addArrangedSubview(title)
+        stack.addArrangedSubview(columns)
+
+        panel.addSubview(stack)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -18),
+            stack.topAnchor.constraint(equalTo: panel.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -16)
+        ])
+        return panel
+    }
+
+    private func agentAccessModePanel() -> NSView {
+        let selectedMode = store.pipelineSettings.effectiveAccessMode
+        let panel = RoundedView(
+            fillColor: PadKeyTheme.panelBackground,
+            radius: 8,
+            strokeColor: NSColor.separatorColor.withAlphaComponent(0.36),
+            strokeWidth: 1
+        )
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
+
+        let title = NSTextField(labelWithString: "Approval mode")
+        title.font = .systemFont(ofSize: 15, weight: .bold)
+        title.textColor = PadKeyTheme.ink
+
+        let detail = NSTextField(wrappingLabelWithString: "Choose how much PadKey may do after a command is understood. macOS privacy permissions still gate app control.")
+        detail.font = .systemFont(ofSize: 12, weight: .medium)
+        detail.textColor = PadKeyTheme.secondaryInk
+        detail.maximumNumberOfLines = 2
+
+        let modeRows = settingsDetailRows([
+            ("Current", selectedMode.title),
+            ("Behavior", selectedMode.detail)
+        ], width: 724, spacing: 8, labelWidth: 116)
+
+        let options = NSStackView()
+        options.orientation = .horizontal
+        options.spacing = 8
+        PadKeyAccessMode.allCases.forEach { mode in
+            let button = pipelineOptionButton(
+                title: mode.shortTitle,
+                identifier: "access-\(mode.rawValue)",
+                selected: mode == selectedMode,
+                action: #selector(setAccessMode(_:))
+            )
+            button.widthAnchor.constraint(equalToConstant: 148).isActive = true
+            options.addArrangedSubview(button)
+        }
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.addArrangedSubview(title)
+        stack.addArrangedSubview(detail)
+        stack.addArrangedSubview(modeRows)
+        stack.addArrangedSubview(options)
+
+        panel.addSubview(stack)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -18),
+            stack.topAnchor.constraint(equalTo: panel.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -16)
+        ])
+        return panel
     }
 
     private func accessModeTileDetail(_ mode: PadKeyAccessMode) -> String {
@@ -1580,49 +1651,6 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         }
     }
 
-    private func agentCapabilityTile(value: String, label: String, detail: String, accent: NSColor) -> NSView {
-        let tile = RoundedView(fillColor: PadKeyTheme.panelBackground, radius: 8, strokeColor: NSColor.separatorColor.withAlphaComponent(0.32), strokeWidth: 1)
-        tile.translatesAutoresizingMaskIntoConstraints = false
-        tile.widthAnchor.constraint(equalToConstant: 144).isActive = true
-        tile.heightAnchor.constraint(greaterThanOrEqualToConstant: 94).isActive = true
-
-        let bar = RoundedView(fillColor: accent, radius: 3)
-        let valueLabel = NSTextField(labelWithString: value)
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: 18, weight: .bold)
-        valueLabel.textColor = PadKeyTheme.ink
-
-        let labelView = NSTextField(labelWithString: label.uppercased())
-        labelView.font = .systemFont(ofSize: 10, weight: .bold)
-        labelView.textColor = PadKeyTheme.secondaryInk
-
-        let detailLabel = NSTextField(wrappingLabelWithString: detail)
-        detailLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        detailLabel.textColor = PadKeyTheme.secondaryInk
-        detailLabel.maximumNumberOfLines = 2
-
-        [bar, valueLabel, labelView, detailLabel].forEach {
-            tile.addSubview($0)
-            $0.translatesAutoresizingMaskIntoConstraints = false
-        }
-
-        NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo: tile.leadingAnchor, constant: 10),
-            bar.topAnchor.constraint(equalTo: tile.topAnchor, constant: 12),
-            bar.bottomAnchor.constraint(equalTo: tile.bottomAnchor, constant: -12),
-            bar.widthAnchor.constraint(equalToConstant: 5),
-            valueLabel.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 10),
-            valueLabel.topAnchor.constraint(equalTo: tile.topAnchor, constant: 12),
-            labelView.leadingAnchor.constraint(equalTo: valueLabel.leadingAnchor),
-            labelView.topAnchor.constraint(equalTo: valueLabel.bottomAnchor, constant: 4),
-            detailLabel.leadingAnchor.constraint(equalTo: valueLabel.leadingAnchor),
-            detailLabel.trailingAnchor.constraint(equalTo: tile.trailingAnchor, constant: -10),
-            detailLabel.topAnchor.constraint(equalTo: labelView.bottomAnchor, constant: 7),
-            detailLabel.bottomAnchor.constraint(lessThanOrEqualTo: tile.bottomAnchor, constant: -10)
-        ])
-
-        return tile
-    }
-
     private func agentRealtimeStackPanel() -> NSView {
         let panel = RoundedView(
             fillColor: PadKeyTheme.panelBackground,
@@ -1633,11 +1661,11 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         panel.translatesAutoresizingMaskIntoConstraints = false
         panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
 
-        let title = NSTextField(labelWithString: "Local realtime stack")
+        let title = NSTextField(labelWithString: "Command pipeline")
         title.font = .systemFont(ofSize: 15, weight: .bold)
         title.textColor = PadKeyTheme.ink
 
-        let detail = NSTextField(wrappingLabelWithString: "This build borrows the realtime voice-agent shape, but keeps the working path native: live captions, final local ASR, cleanup, local model reasoning, Accessibility actions, and macOS speech output.")
+        let detail = NSTextField(wrappingLabelWithString: "The working path stays native: final ASR, cleanup, optional local model reasoning, Accessibility actions when permitted, and macOS speech output.")
         detail.font = .systemFont(ofSize: 12, weight: .medium)
         detail.textColor = PadKeyTheme.secondaryInk
         detail.maximumNumberOfLines = 3
@@ -1646,12 +1674,12 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
             ("Transcription", "\(store.pipelineSettings.effectiveRecognitionEngine.displayName); \(syncDictationController.liveTranscriptionStatus)"),
             ("Cleanup", "Spoken punctuation, filler-word handling, sentence casing, personal dictionary, snippets, and phrase memory."),
             ("Phrase memory", learnedPhraseMemorySummary()),
-            ("Conversation", "Local Ollama chat for explain, tell me about, chat about, and PadKey-prefixed questions."),
-            ("App state", "Compact /app-state snapshot with @e refs, focused control, role counts, and readable preview."),
+            ("Conversation", "Local Ollama chat handles explain, tell me about, chat about, and PadKey-prefixed questions when a model is available."),
+            ("App state", PermissionHelper.isAccessibilityTrusted ? "Compact app-state snapshot includes refs, focused control, role counts, and readable preview." : "App-state inspection waits for Accessibility permission."),
             ("Approval", "\(store.pipelineSettings.effectiveAccessMode.title): \(store.pipelineSettings.effectiveAccessMode.detail)"),
             ("Diagrams", "Voice requests create Mermaid diagram notes through the local model and Apple Notes."),
             ("Voice feedback", "macOS NSSpeechSynthesizer speaks command results and local answers. Cloud voice APIs are not required.")
-        ], width: 724)
+        ], width: 724, spacing: 9, labelWidth: 116)
 
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -1686,11 +1714,11 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         panel.translatesAutoresizingMaskIntoConstraints = false
         panel.widthAnchor.constraint(equalToConstant: 760).isActive = true
 
-        let title = NSTextField(labelWithString: "M5 local agent runtime")
+        let title = NSTextField(labelWithString: "Native runtime")
         title.font = .systemFont(ofSize: 15, weight: .bold)
         title.textColor = PadKeyTheme.ink
 
-        let detail = NSTextField(wrappingLabelWithString: "This is the native bridge PadKey needs for total computer use: local model brain, visual text perception, Accessibility state, and approval-gated actions.")
+        let detail = NSTextField(wrappingLabelWithString: "Shows what the native bridge can use right now: local model status, screen perception, Accessibility state, and approval-gated actions.")
         detail.font = .systemFont(ofSize: 12, weight: .medium)
         detail.textColor = PadKeyTheme.secondaryInk
         detail.maximumNumberOfLines = 3
@@ -1704,7 +1732,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
             ("Bridge", runtime.bridge.detail),
             ("Daemon", "\(runtime.daemon.detail) \(runtime.daemon.loopSummary)"),
             ("Gaps", runtime.gaps.isEmpty ? "No runtime blockers detected." : runtime.gaps.joined(separator: " "))
-        ])
+        ], spacing: 9, labelWidth: 116)
 
         let permissionButton = primaryButton("Enable Screen Recording", action: #selector(requestAgentScreenRecording), inverted: true)
         permissionButton.isHidden = runtime.visualPerception.screenRecordingGranted
@@ -1767,7 +1795,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
 
         let stack = NSStackView()
         stack.orientation = .vertical
-        stack.alignment = .leading
+        stack.alignment = .width
         stack.spacing = 14
 
         let statusLine = NSStackView()
@@ -1785,20 +1813,23 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         statusLine.addArrangedSubview(frontmost)
         stack.addArrangedSubview(statusLine)
 
-        stack.addArrangedSubview(settingsDetailRow("Voice session", "\(state.voiceSessionState) — \(state.voiceSessionDetail)"))
-        stack.addArrangedSubview(settingsDetailRow("Confidence", state.voiceSessionConfidence))
-        stack.addArrangedSubview(settingsDetailRow("Plan risk", state.voiceSessionRisk))
-        stack.addArrangedSubview(settingsDetailRow("Last command", state.lastCommand))
-        stack.addArrangedSubview(settingsDetailRow("Intent", state.detectedIntent))
-        stack.addArrangedSubview(settingsDetailRow("Target", state.selectedTarget))
-        stack.addArrangedSubview(settingsDetailRow("Result", state.actionResult))
-        stack.addArrangedSubview(settingsDetailRow("Response", state.spokenResponse))
+        var detailRows: [(String, String)] = [
+            ("Voice session", "\(state.voiceSessionState) - \(state.voiceSessionDetail)"),
+            ("Confidence", state.voiceSessionConfidence),
+            ("Plan risk", state.voiceSessionRisk),
+            ("Last command", state.lastCommand),
+            ("Intent", state.detectedIntent),
+            ("Target", state.selectedTarget),
+            ("Result", state.actionResult),
+            ("Response", state.spokenResponse)
+        ]
         if !state.clarification.isEmpty {
-            stack.addArrangedSubview(settingsDetailRow("Clarification", state.clarification))
+            detailRows.append(("Clarification", state.clarification))
         }
         if !state.recentVoiceEvents.isEmpty {
-            stack.addArrangedSubview(settingsDetailRow("Recent events", state.recentVoiceEvents.joined(separator: "  /  ")))
+            detailRows.append(("Recent events", state.recentVoiceEvents.joined(separator: " / ")))
         }
+        stack.addArrangedSubview(settingsDetailRows(detailRows, width: 724, spacing: 9, labelWidth: 116))
 
         let actions = NSStackView()
         actions.orientation = .horizontal
@@ -3446,22 +3477,26 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         return list
     }
 
-    private func settingsDetailRow(_ label: String, _ value: String) -> NSView {
+    private func settingsDetailRow(_ label: String, _ value: String, labelWidth: CGFloat = 132, valueLineLimit: Int = 3) -> NSView {
         let row = NSView()
         row.translatesAutoresizingMaskIntoConstraints = false
 
         let labelView = NSTextField(labelWithString: label)
         labelView.font = .systemFont(ofSize: 12, weight: .semibold)
         labelView.textColor = PadKeyTheme.secondaryInk
-        labelView.alignment = .right
+        labelView.alignment = .left
         labelView.translatesAutoresizingMaskIntoConstraints = false
-        labelView.widthAnchor.constraint(equalToConstant: 132).isActive = true
+        labelView.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
         labelView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        labelView.setContentHuggingPriority(.required, for: .horizontal)
 
         let valueView = NSTextField(wrappingLabelWithString: value)
         valueView.font = .systemFont(ofSize: 12, weight: .regular)
         valueView.textColor = PadKeyTheme.ink
-        valueView.maximumNumberOfLines = 3
+        valueView.maximumNumberOfLines = valueLineLimit
+        valueView.lineBreakMode = .byWordWrapping
+        valueView.cell?.wraps = true
+        valueView.cell?.usesSingleLineMode = false
         valueView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         valueView.setContentHuggingPriority(.defaultLow, for: .horizontal)
         valueView.translatesAutoresizingMaskIntoConstraints = false
@@ -3476,13 +3511,14 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
             valueView.trailingAnchor.constraint(equalTo: row.trailingAnchor),
             valueView.topAnchor.constraint(equalTo: row.topAnchor),
             valueView.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-            labelView.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor)
+            labelView.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor),
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 18)
         ])
 
         return row
     }
 
-    private func settingsDetailRows(_ entries: [(String, String)], width: CGFloat? = nil, spacing: CGFloat = 8) -> NSView {
+    private func settingsDetailRows(_ entries: [(String, String)], width: CGFloat? = nil, spacing: CGFloat = 8, labelWidth: CGFloat = 132) -> NSView {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
         if let width {
@@ -3491,7 +3527,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
 
         var previous: NSView?
         for entry in entries {
-            let row = settingsDetailRow(entry.0, entry.1)
+            let row = settingsDetailRow(entry.0, entry.1, labelWidth: labelWidth)
             container.addSubview(row)
             row.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
