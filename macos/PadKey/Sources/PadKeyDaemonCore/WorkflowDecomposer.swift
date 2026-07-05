@@ -258,6 +258,8 @@ public enum WorkflowDecomposer {
             buildFileWorkflow(command: command, normalized: normalized, builder: &builder)
         } else if isBrowserSearchOrNavigation(command) {
             buildBrowserSearchOrNavigation(command: command, normalized: normalized, builder: &builder)
+        } else if isTerminalShellWorkflow(command) {
+            buildTerminalShellWorkflow(command: command, normalized: normalized, builder: &builder)
         } else if isOpenApplication(command) {
             buildOpenApplication(command: command, normalized: normalized, builder: &builder)
         } else {
@@ -815,6 +817,55 @@ public enum WorkflowDecomposer {
             risk: risk
         )
     }
+
+    private static func buildTerminalShellWorkflow(
+        command: String,
+        normalized: String,
+        builder: inout WorkflowBuilder
+    ) {
+        guard let shellCommand = terminalShellCommand(from: normalized) ?? terminalShellCommand(from: command) else {
+            builder.addAmbiguity(
+                kind: .unsupportedAction,
+                phrase: normalized,
+                message: "PadKey identified Terminal, but could not isolate the shell command to run."
+            )
+            return
+        }
+        let openID = builder.addMilestone(
+            kind: .openApplication,
+            title: "Open Terminal",
+            sourceFragment: "terminal",
+            targetApplication: "Terminal",
+            actions: [ComputerUseAction(tool: .openApp, value: "terminal")],
+            verificationCriteria: [
+                WorkflowVerificationCriterion(
+                    signal: .frontmostApplication,
+                    subject: "Terminal",
+                    expected: "Terminal is frontmost"
+                )
+            ],
+            risk: .destructive
+        )
+        _ = builder.addMilestone(
+            kind: .contentEntry,
+            title: "Run terminal command",
+            sourceFragment: shellCommand,
+            targetApplication: "Terminal",
+            actions: [
+                ComputerUseAction(tool: .typeText, text: shellCommand),
+                ComputerUseAction(tool: .keyPress, key: "return")
+            ],
+            verificationCriteria: [
+                WorkflowVerificationCriterion(
+                    signal: .userConfirmation,
+                    subject: "terminal command",
+                    expected: "\(shellCommand) is submitted only after approval"
+                )
+            ],
+            risk: .destructive,
+            dependsOn: [openID]
+        )
+    }
 }
 
 private struct WorkflowBuilder {
@@ -1106,12 +1157,49 @@ private func isBrowserSearchOrNavigation(_ command: String) -> Bool {
         || command.range(of: #"\b[a-z0-9-]+\.(com|org|net|edu|io|dev|app|co)\b"#, options: .regularExpression) != nil
 }
 
+private func isTerminalShellWorkflow(_ command: String) -> Bool {
+    terminalShellCommand(from: command) != nil
+}
+
 private func isOpenApplication(_ command: String) -> Bool {
     command.hasPrefix("open ")
         || command.hasPrefix("open up ")
         || command.hasPrefix("launch ")
         || command.hasPrefix("bring up ")
         || command.hasPrefix("switch to ")
+}
+
+private func terminalShellCommand(from command: String) -> String? {
+    let patterns = [
+        #"^(?:open up|bring up|switch to|open|launch|start)\s+(?:the\s+)?(?:app\s+)?(?:terminal|iterm)(?:\s+(?:and|then|after that))?\s+(?:run|execute|type)\s+(.+)$"#,
+        #"^(?:run|execute)\s+(.+?)\s+(?:in|inside|on)\s+(?:the\s+)?(?:terminal|iterm)$"#,
+        #"^(?:in|inside|on)\s+(?:the\s+)?(?:terminal|iterm)\s+(?:run|execute|type)\s+(.+)$"#
+    ]
+    for pattern in patterns {
+        if let captured = firstCapture(pattern: pattern, in: command),
+           let cleaned = cleanShellCommand(captured) {
+            return cleaned
+        }
+    }
+    return nil
+}
+
+private func cleanShellCommand(_ value: String) -> String? {
+    let quoteCharacters = CharacterSet(charactersIn: "\"'`")
+    var cleaned = value
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleaned.count >= 2,
+       let first = cleaned.unicodeScalars.first,
+       let last = cleaned.unicodeScalars.last,
+       quoteCharacters.contains(first),
+       first == last {
+        cleaned = String(cleaned.dropFirst().dropLast())
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    guard !cleaned.isEmpty else { return nil }
+    return String(cleaned.prefix(500))
 }
 
 private func browserApp(in command: String, preferredBrowser: String?) -> BrowserApp {

@@ -1900,6 +1900,15 @@ public enum DeterministicPlanningGateway {
                 ? "Setting up the Chrome workspace, then curating from the visible results."
                 : "Setting up the Chrome workspace."
             reason = "Deterministic browser workspace plan"
+        } else if let shellCommand = terminalShellCommand(from: command) {
+            actions = [
+                ComputerUseAction(tool: .openApp, value: "terminal"),
+                ComputerUseAction(tool: .typeText, text: shellCommand),
+                ComputerUseAction(tool: .keyPress, key: "return")
+            ]
+            type = .multiStepPlan
+            spoken = "I can open Terminal and run \(shellCommand) after approval."
+            reason = "Hard-confirmed terminal command plan"
         } else if isAppOpenOrSwitchCommand(lowerCommand) {
             let appName = command
                 .replacingOccurrences(of: #"^(open up|bring up|switch to|open|launch)\s+(the\s+)?(app\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
@@ -2205,6 +2214,39 @@ public enum DeterministicPlanningGateway {
         }
 
         return actions
+    }
+
+    private static func terminalShellCommand(from command: String) -> String? {
+        let patterns = [
+            #"^(?:open up|bring up|switch to|open|launch|start)\s+(?:the\s+)?(?:app\s+)?(?:terminal|iterm)(?:\s+(?:and|then|after that))?\s+(?:run|execute|type)\s+(.+)$"#,
+            #"^(?:run|execute)\s+(.+?)\s+(?:in|inside|on)\s+(?:the\s+)?(?:terminal|iterm)$"#,
+            #"^(?:in|inside|on)\s+(?:the\s+)?(?:terminal|iterm)\s+(?:run|execute|type)\s+(.+)$"#
+        ]
+        for pattern in patterns {
+            if let captured = firstCapture(pattern: pattern, in: command),
+               let cleaned = cleanShellCommand(captured) {
+                return cleaned
+            }
+        }
+        return nil
+    }
+
+    private static func cleanShellCommand(_ value: String) -> String? {
+        let quoteCharacters = CharacterSet(charactersIn: "\"'`")
+        var cleaned = value
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.count >= 2,
+           let first = cleaned.unicodeScalars.first,
+           let last = cleaned.unicodeScalars.last,
+           quoteCharacters.contains(first),
+           first == last {
+            cleaned = String(cleaned.dropFirst().dropLast())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !cleaned.isEmpty else { return nil }
+        return String(cleaned.prefix(500))
     }
 
     private static func extractedSearchQuery(from lower: String) -> String? {

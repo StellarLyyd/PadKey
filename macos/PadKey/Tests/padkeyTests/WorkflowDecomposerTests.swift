@@ -68,4 +68,21 @@ final class WorkflowDecomposerTests: XCTestCase {
         XCTAssertTrue(decomposition.approvalMarkers.contains { $0.hardGate && $0.requiresApproval })
         XCTAssertTrue(decomposition.milestones.contains { $0.targetApplication == "Terminal" && $0.requiresApproval })
     }
+
+    func testTerminalShellWorkflowKeepsCommandSeparateFromAppName() {
+        let decomposition = WorkflowDecomposer.decompose(
+            instruction: "open Terminal and run ls",
+            accessMode: .fullAccess
+        )
+
+        XCTAssertEqual(decomposition.planType, .multiStepPlan)
+        XCTAssertEqual(decomposition.overallRisk, .destructive)
+        XCTAssertTrue(decomposition.requiresApproval)
+        XCTAssertEqual(decomposition.milestones.map(\.kind), [.openApplication, .contentEntry])
+        XCTAssertEqual(decomposition.plannerActions.map(\.tool), [.openApp, .typeText, .keyPress])
+        XCTAssertEqual(decomposition.plannerActions[0].value, "terminal")
+        XCTAssertEqual(decomposition.plannerActions[1].text, "ls")
+        XCTAssertEqual(decomposition.plannerActions[2].key, "return")
+        XCTAssertFalse(decomposition.plannerActions.contains { $0.value == "terminal and run ls" })
+    }
 }

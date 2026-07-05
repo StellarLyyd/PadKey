@@ -141,6 +141,33 @@ final class DaemonCoreTests: XCTestCase {
         ))
     }
 
+    func testTerminalShellCommandPlansExactCommandBehindApproval() throws {
+        let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "open Terminal and run ls",
+            accessMode: .fullAccess,
+            observation: ObservationSnapshot(
+                capturedAt: Date(timeIntervalSinceReferenceDate: 0),
+                frontmostAppName: "PadKey",
+                bundleIdentifier: "com.stellarlyyd.padkey",
+                processIdentifier: 42,
+                supportTier: .assisted,
+                accessibilityElementCount: 10,
+                focusedElementDescription: nil,
+                screenRecordingGranted: true,
+                ocrSummary: nil
+            )
+        ))
+
+        XCTAssertEqual(plan.type, .multiStepPlan)
+        XCTAssertEqual(plan.risk, .destructive)
+        XCTAssertTrue(plan.requiresApproval)
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .typeText, .keyPress])
+        XCTAssertEqual(plan.actions[0].value, "terminal")
+        XCTAssertEqual(plan.actions[1].text, "ls")
+        XCTAssertEqual(plan.actions[2].key, "return")
+        XCTAssertTrue(ComputerUsePlanSimulator.verify(plan).ok)
+    }
+
     func testSupportMatrixKeepsTerminalReadOnly() {
         XCTAssertEqual(
             AppSupportMatrix.tier(for: "com.apple.Terminal", appName: "Terminal"),
