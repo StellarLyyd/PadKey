@@ -20,6 +20,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "padkey",
+            dependencies: ["PadKeyDaemonCore"],
             path: "Sources/padkey"
         ),
         .executableTarget(

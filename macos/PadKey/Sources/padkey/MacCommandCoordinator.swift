@@ -67,6 +67,9 @@ enum MacCommandParser {
         if let value = capture(command, #"^(?:call|facetime)\s+(.+?)(?:\s+on\s+facetime)?$"#) {
             return .faceTimeContact(value)
         }
+        if looksLikeCompoundComputerControl(command) {
+            return .computerControl(command)
+        }
         if let value = capture(command, #"^(?:open|launch|start|switch\s+to|focus|bring\s+up)\s+(?:the\s+)?(?:app\s+)?(.+)$"#) {
             return .openApplication(value)
         }
@@ -213,6 +216,22 @@ enum MacCommandParser {
         ) != nil
     }
 
+    private static func looksLikeCompoundComputerControl(_ command: String) -> Bool {
+        let lower = normalized(command)
+        guard lower.range(
+            of: #"^(?:open|launch|start|switch\s+to|focus|bring\s+up)\b"#,
+            options: .regularExpression
+        ) != nil else {
+            return false
+        }
+        let compoundMarkers = [
+            " and ", " then ", " after that ", "window", "tab", "left", "right",
+            "side", "split", "half", "search", "go to", "navigate", "click",
+            "type", "fill", "put ", "make sure", "arrange", "resize", "move"
+        ]
+        return compoundMarkers.contains { lower.contains($0) }
+    }
+
     private static func normalized(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
@@ -300,6 +319,7 @@ final class MacCommandCoordinator {
     private let accessibility = AccessibilityTreeService.shared
     private let planner = AppActionPlanner()
     private let localModel = LocalModelClient()
+    private let daemonClient = PadKeyDaemonClient.shared
     private let sessionTracker = VoiceSessionTracker()
     private let speech = NSSpeechSynthesizer()
     private var pendingConfirmations: [String: PendingConfirmation] = [:]
@@ -646,10 +666,26 @@ final class MacCommandCoordinator {
             summarizePage(command: transcript, application: preferredApplication, completion: completion)
 
         case .genericUI(let action):
-            executeGeneric(action, command: transcript, application: preferredApplication, completion: completion)
+            executeDaemonComputerUseLoop(
+                transcript,
+                command: transcript,
+                application: preferredApplication,
+                fallback: { [weak self] in
+                    self?.executeGeneric(action, command: transcript, application: preferredApplication, completion: completion)
+                },
+                completion: completion
+            )
 
         case .computerControl(let instruction):
-            executeComputerControl(instruction, command: transcript, application: preferredApplication, completion: completion)
+            executeDaemonComputerUseLoop(
+                instruction,
+                command: transcript,
+                application: preferredApplication,
+                fallback: { [weak self] in
+                    self?.executeComputerControl(instruction, command: transcript, application: preferredApplication, completion: completion)
+                },
+                completion: completion
+            )
 
         case .conversation(let prompt):
             executeLocalConversation(prompt, command: transcript, application: preferredApplication, completion: completion)
@@ -673,7 +709,15 @@ final class MacCommandCoordinator {
             executeKeyboardShortcut(intent: "close_window", spoken: "Closing the window.", key: "w", command: transcript, application: preferredApplication, completion: completion)
 
         case .unknown:
-            executeUniversalAgentIntent(transcript, command: transcript, application: preferredApplication, completion: completion)
+            executeDaemonComputerUseLoop(
+                transcript,
+                command: transcript,
+                application: preferredApplication,
+                fallback: { [weak self] in
+                    self?.executeUniversalAgentIntent(transcript, command: transcript, application: preferredApplication, completion: completion)
+                },
+                completion: completion
+            )
         }
     }
 
@@ -915,6 +959,76 @@ final class MacCommandCoordinator {
             finish(performGeneric(action, node: node, app: app), command: command, completion: completion)
         } catch {
             finish(toolFailure(intent: "ui_action", error: error, app: application?.localizedName), command: command, completion: completion)
+        }
+    }
+
+    private func executeDaemonComputerUseLoop(
+        _ instruction: String,
+        command: String,
+        application: NSRunningApplication?,
+        fallback: @escaping () -> Void,
+        completion: @escaping (MacCommandResponse) -> Void
+    ) {
+        snapshot.status = "Planning"
+        snapshot.frontmostApp = application?.localizedName ?? NSWorkspace.shared.frontmostApplication?.localizedName ?? "Current app"
+        snapshot.detectedIntent = "padkeyd_computer_use"
+        snapshot.actionResult = "Sending the command through padkeyd observe-plan-act"
+        publishSnapshot()
+
+        recordVoiceEvent(VoiceSessionEvent(
+            type: .planProposed,
+            text: instruction,
+            intent: .command,
+            appName: application?.localizedName,
+            reason: "Routing natural speech through padkeyd observe-plan-act loop",
+            metadata: ["runtime": "padkeyd"]
+        ))
+
+        daemonClient.runLoop(instruction: instruction, accessMode: accessMode) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .failure(let error):
+                    self.recordVoiceEvent(VoiceSessionEvent(
+                        type: .sessionFailed,
+                        text: instruction,
+                        appName: application?.localizedName,
+                        reason: "padkeyd unavailable; falling back to app coordinator: \(error.localizedDescription)",
+                        failureReason: .localModelUnavailable,
+                        metadata: ["runtime": "padkeyd", "fallback": "legacy"]
+                    ))
+                    fallback()
+
+                case .success(let result):
+                    if result.shouldFallbackToLegacy {
+                        self.recordVoiceEvent(VoiceSessionEvent(
+                            type: .sessionFailed,
+                            text: instruction,
+                            appName: result.response.frontmostApp ?? application?.localizedName,
+                            reason: "padkeyd returned \(result.response.intent); falling back to app coordinator",
+                            failureReason: Self.failureReason(for: result.response),
+                            metadata: ["runtime": "padkeyd", "fallback": "legacy"]
+                        ))
+                        fallback()
+                        return
+                    }
+
+                    var response = result.response
+                    if let approvalRequest = result.approvalRequest {
+                        let confirmation = self.makeConfirmation(execute: approvalRequest.execute)
+                        response = PadKeyDaemonCommandMapper.withConfirmation(response, confirmationId: confirmation.id)
+                        self.recordVoiceEvent(VoiceSessionEvent(
+                            type: .approvalRequired,
+                            text: instruction,
+                            appName: response.frontmostApp,
+                            reason: response.spoken,
+                            confirmationId: confirmation.id,
+                            metadata: ["runtime": "padkeyd"]
+                        ), publish: false)
+                    }
+                    self.finish(response, command: command, completion: completion)
+                }
+            }
         }
     }
 

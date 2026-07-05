@@ -1,4 +1,5 @@
 import AppKit
+import PadKeyDaemonCore
 import XCTest
 @testable import padkey
 
@@ -56,6 +57,10 @@ final class MacCommandTests: XCTestCase {
         XCTAssertEqual(
             MacCommandParser.parse("Make a diagram of the PadKey voice pipeline"),
             .diagram("the PadKey voice pipeline")
+        )
+        XCTAssertEqual(
+            MacCommandParser.parse("Open two windows of Chrome and put one on the left and one on the right"),
+            .computerControl("Open two windows of Chrome and put one on the left and one on the right")
         )
     }
 
@@ -163,6 +168,68 @@ final class MacCommandTests: XCTestCase {
             mode: .askForApproval,
             scope: .internet
         ))
+    }
+
+    func testDaemonApprovalLoopMapsToConfirmableMacResponse() {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(timeIntervalSinceReferenceDate: 0),
+            frontmostAppName: "Safari",
+            bundleIdentifier: "com.apple.Safari",
+            processIdentifier: 42,
+            supportTier: .fullySupported,
+            accessibilityElementCount: 12,
+            focusedElementDescription: "Search field",
+            screenRecordingGranted: true,
+            ocrSummary: "Send"
+        )
+        let plan = ComputerUsePlan(
+            type: .actionPlan,
+            spoken: "I can press Send, but I need approval first.",
+            actions: [ComputerUseAction(tool: .click, target: "Send")],
+            risk: .communication,
+            requiresApproval: true,
+            supportTier: .fullySupported,
+            reason: "Sending is hard-confirmed."
+        )
+        let turn = ComputerUseLoopTurn(
+            index: 1,
+            observation: observation,
+            plan: plan,
+            state: .approvalRequired,
+            message: "Approval is required before PadKey can run this communication plan."
+        )
+        let loop = ComputerUseLoopResponse(
+            ok: false,
+            instruction: "press send",
+            accessMode: .fullAccess,
+            startedAt: Date(timeIntervalSinceReferenceDate: 0),
+            finishedAt: Date(timeIntervalSinceReferenceDate: 1),
+            finalState: .approvalRequired,
+            turns: [turn],
+            message: "Approval is required before PadKey can run this communication plan."
+        )
+        let audited = ComputerUseAuditedLoopResponse(
+            loop: loop,
+            report: ComputerUseCompletionReport(
+                instruction: "press send",
+                ok: false,
+                finalState: .approvalRequired,
+                supportTier: .fullySupported,
+                failureKinds: [.approvalRequired],
+                evidence: [],
+                nextStep: "Ask the user to approve or cancel."
+            )
+        )
+
+        let response = PadKeyDaemonCommandMapper.response(from: audited, confirmationId: "confirm-1")
+
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.intent, "daemon_approvalRequired")
+        XCTAssertTrue(response.confirmationRequired)
+        XCTAssertEqual(response.confirmationId, "confirm-1")
+        XCTAssertEqual(response.frontmostApp, "Safari")
+        XCTAssertEqual(response.selectedTarget, "Send")
+        XCTAssertEqual(response.clarification, "Confirm if you want PadKey to continue.")
     }
 
     func testAccessibilityMatcherPrioritizesExactAccessibleLabel() {
