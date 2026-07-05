@@ -105,6 +105,25 @@ final class PipelineDiagnosticsTests: XCTestCase {
         XCTAssertTrue(ignored.isEmpty)
     }
 
+    func testLocalModelRejectsThinkingOnlyOllamaResponse() {
+        let data = """
+        {"message":{"role":"assistant","content":"","thinking":"I should answer now."},"done":true,"done_reason":"length"}
+        """.data(using: .utf8)!
+
+        XCTAssertThrowsError(try LocalModelClient.extractAssistantContent(from: data))
+    }
+
+    func testLocalModelExtractsAssistantContentAndStripsThinkBlocks() throws {
+        let data = """
+        {"message":{"role":"assistant","content":"<think>hidden reasoning</think>Yes, I am working."},"done":true,"done_reason":"stop"}
+        """.data(using: .utf8)!
+
+        XCTAssertEqual(
+            try LocalModelClient.extractAssistantContent(from: data),
+            "Yes, I am working."
+        )
+    }
+
     func testLiveCaptionFormatterBatchesReadableChunks() {
         let text = "This is a quiet caption that should be readable by an audience. It should move into another batch when the sentence finishes."
         let batches = LiveCaptionFormatter.batches(from: text, wordsPerBatch: 10, maxBatches: 4)

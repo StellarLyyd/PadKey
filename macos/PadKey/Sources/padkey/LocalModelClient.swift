@@ -30,12 +30,19 @@ final class LocalModelClient {
         let model: String
         let messages: [OllamaMessage]
         let stream: Bool
+        let think: Bool?
         let format: String?
         let options: [String: Double]
     }
 
     private struct OllamaResponse: Codable {
         let message: OllamaMessage
+        let doneReason: String?
+
+        enum CodingKeys: String, CodingKey {
+            case message
+            case doneReason = "done_reason"
+        }
     }
 
     private let endpoint: URL
@@ -53,12 +60,12 @@ final class LocalModelClient {
             ?? URL(string: "http://127.0.0.1:11434/api/chat")!
         let primaryModel = model
             ?? environment["PADKEY_OLLAMA_MODEL"]
-            ?? "gemma4:12b-mlx"
+            ?? "qwen2.5-coder:7b"
         let fallbackModels = environment["PADKEY_OLLAMA_FALLBACK_MODELS"]?
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-            ?? ["gemma4:12b-mlx", "qwen3:4b", "qwen2.5:7b", "qwen2.5-coder:7b"]
+            ?? ["qwen2.5-coder:7b", "gemma4:12b-mlx", "qwen3:4b", "qwen2.5:7b"]
         self.modelCandidates = Self.uniqueModels([primaryModel] + fallbackModels)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 14
@@ -67,8 +74,8 @@ final class LocalModelClient {
         session = URLSession(configuration: configuration)
         hardTimeoutSeconds = environment["PADKEY_LOCAL_MODEL_TIMEOUT_SECONDS"]
             .flatMap(Double.init)
-            .map { max(4, min($0, 30)) }
-            ?? 5
+            .map { max(4, min($0, 45)) }
+            ?? 20
     }
 
     func chat(
@@ -107,8 +114,12 @@ final class LocalModelClient {
                 OllamaMessage(role: "user", content: user)
             ],
             stream: false,
+            think: false,
             format: requireJSON ? "json" : nil,
-            options: ["temperature": temperature]
+            options: [
+                "temperature": temperature,
+                "num_predict": requireJSON ? 768 : 256
+            ]
         )
         do {
             request.httpBody = try JSONEncoder().encode(body)
@@ -179,13 +190,37 @@ final class LocalModelClient {
                 finish(.failure(LocalModelError.server(message)))
                 return
             }
-            guard let decoded = try? JSONDecoder().decode(OllamaResponse.self, from: data) else {
+            let content: String
+            do {
+                content = try Self.extractAssistantContent(from: data)
+            } catch {
+                if modelIndex + 1 < self.modelCandidates.count {
+                    self.sendChat(
+                        modelIndex: modelIndex + 1,
+                        system: system,
+                        user: user,
+                        requireJSON: requireJSON,
+                        temperature: temperature,
+                        completion: finish
+                    )
+                    return
+                }
                 finish(.failure(LocalModelError.invalidResponse))
                 return
             }
-            finish(.success(decoded.message.content))
+            finish(.success(content))
         }
         task?.resume()
+    }
+
+    static func extractAssistantContent(from data: Data) throws -> String {
+        let decoded = try JSONDecoder().decode(OllamaResponse.self, from: data)
+        let cleaned = stripThinkBlocks(decoded.message.content)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else {
+            throw LocalModelError.invalidResponse
+        }
+        return cleaned
     }
 
     private func shouldTryFallback(statusCode: Int, body: String) -> Bool {
@@ -201,5 +236,11 @@ final class LocalModelClient {
             seen.insert(model)
             return true
         }
+    }
+
+    private static func stripThinkBlocks(_ content: String) -> String {
+        content
+            .replacingOccurrences(of: #"(?is)<think>.*?</think>"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?is)^\s*thinking:\s*.*?(?:\n\n|$)"#, with: "", options: .regularExpression)
     }
 }

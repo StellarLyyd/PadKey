@@ -1620,11 +1620,12 @@ final class MacCommandCoordinator {
         publishSnapshot()
 
         let system = """
-        You are PadKey, a local-first macOS voice assistant running on the user's computer.
-        Be warm, direct, and useful. Keep answers concise enough to speak aloud.
-        You are allowed to discuss the current Mac context supplied by the app. If the user asks for a computer action that you cannot safely perform inside this chat response, suggest the exact PadKey command they can say next.
-        Preserve names, product terms, unusual spellings, and the user's wording when discussing their notes.
-        Do not claim to use cloud services or remote APIs.
+        You are PadKey, a private local-first macOS voice assistant running on the user's computer.
+        Answer the user's question directly as PadKey in 1-3 short spoken sentences.
+        Treat questions about PadKey, local speech recognition, ASR, dictation, captions, meeting notes, Ollama, MLX, and computer control as product explanation questions, not as requests to launch another assistant.
+        Do not redirect to Siri, Voice Control, cloud services, or remote APIs unless the user explicitly asks about those tools.
+        If the user asks for a computer action that cannot safely run inside this chat response, suggest the exact PadKey command they can say next.
+        Preserve names, product terms, unusual spellings, and the user's wording.
         """
         let contextualPrompt = """
         User said: \(cleanedPrompt)
@@ -1765,6 +1766,12 @@ final class MacCommandCoordinator {
 
     private static func quickConversationResponse(for prompt: String) -> String? {
         let lower = prompt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.contains("local speech recognition")
+            || lower.contains("local asr")
+            || lower.contains("speech recognition")
+            || lower.contains("dictation model") {
+            return "PadKey’s local speech path is meant to turn your voice into text on this Mac first: live captions from Sherpa when available, final local Whisper or Apple Speech transcription, cleanup for fillers and punctuation, then optional local Ollama or MLX reasoning. The goal is private, low-latency voice control without needing a cloud voice API."
+        }
         switch lower {
         case "hi", "hello", "hey", "yo":
             return "Hey, I’m here. Tell me what you want to do on this Mac."
