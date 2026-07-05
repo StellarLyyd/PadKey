@@ -372,6 +372,18 @@ private final class PadKeyDaemon {
         let pid = app?.processIdentifier
         let tier = AppSupportMatrix.tier(for: bundleIdentifier, appName: name)
         let ax = pid.map { accessibilitySummary(pid: $0) }
+        let screenAllowed = CGPreflightScreenCaptureAccess()
+        let ocrText: [ComputerUseVisibleTextObservation]
+        if screenAllowed {
+            ocrText = (try? recognizedScreenTextObservations()) ?? []
+        } else {
+            ocrText = []
+        }
+        let ocrSummary = screenAllowed
+            ? (ocrText.isEmpty
+                ? "Screen capture is permitted; OCR recognized no readable text in this snapshot."
+                : ocrText.prefix(12).map(\.text).joined(separator: " | "))
+            : nil
         return ObservationSnapshot(
             capturedAt: Date(),
             frontmostAppName: name,
@@ -380,39 +392,41 @@ private final class PadKeyDaemon {
             supportTier: tier,
             accessibilityElementCount: ax?.count,
             focusedElementDescription: ax?.focusedDescription,
-            screenRecordingGranted: CGPreflightScreenCaptureAccess(),
-            ocrSummary: CGPreflightScreenCaptureAccess() ? "Screen capture is permitted; OCR worker is available to PadKey.app." : nil
+            screenRecordingGranted: screenAllowed,
+            ocrSummary: ocrSummary,
+            windowList: visibleWindowList(limit: 40),
+            focusedWindowAXTree: pid.map { focusedWindowAccessibilityTree(pid: $0, limit: 90) } ?? ["No frontmost process is available."],
+            screenshot: screenshotObservation(),
+            ocrText: ocrText,
+            clipboardText: boundedClipboardText()
         )
     }
 
     private func plan(for request: ComputerUsePlanRequest) throws -> ComputerUsePlan {
-        let deterministic = try DeterministicPlanningGateway.plan(request)
-        guard shouldTryVisualPlanner(for: deterministic, instruction: request.instruction) else {
-            return deterministic
-        }
-        guard let observation = request.observation,
-              let visualPlan = localVisualModelPlan(
+        if let observation = request.observation,
+           shouldTryVisualPlanner(instruction: request.instruction),
+           let visualPlan = localVisualModelPlan(
                 instruction: request.instruction,
                 accessMode: request.accessMode,
                 observation: observation,
                 failure: nil
-              )
-        else {
-            return deterministic
+           ) {
+            return visualPlan
         }
-        return visualPlan
+        return try DeterministicPlanningGateway.plan(request)
     }
 
-    private func shouldTryVisualPlanner(for plan: ComputerUsePlan, instruction: String) -> Bool {
+    private func shouldTryVisualPlanner(instruction: String) -> Bool {
         if ProcessInfo.processInfo.environment["PADKEY_DISABLE_VISUAL_PLANNER"] == "1" {
             return false
         }
         if ProcessInfo.processInfo.environment["PADKEY_VISUAL_PLANNER_FIRST"] == "1" {
             return true
         }
-        let isFallbackReobserve = plan.actions.count == 1 && plan.actions.first?.tool == .reobserve
-        let naturalMultiStep = instruction.lowercased().contains("then") || instruction.lowercased().contains("after that")
-        return isFallbackReobserve || naturalMultiStep
+        let lower = instruction.lowercased()
+        let conversational = ["hello", "hi", "hey", "no", "nope", "cancel", "stop", "never mind", "nevermind"]
+            .contains(lower.trimmingCharacters(in: .whitespacesAndNewlines))
+        return !conversational
     }
 
     private func requestAccessibilityPermission() -> PermissionRequestResponse {
@@ -442,7 +456,9 @@ private final class PadKeyDaemon {
         let prompt = visualPlannerPrompt(
             instruction: instruction,
             observation: observation,
-            axSummary: observation.processIdentifier.map { accessibilityTreeSummary(pid: $0, limit: 90) } ?? ["No frontmost process is available."],
+            axSummary: observation.focusedWindowAXTree.isEmpty
+                ? (observation.processIdentifier.map { accessibilityTreeSummary(pid: $0, limit: 90) } ?? ["No frontmost process is available."])
+                : observation.focusedWindowAXTree,
             failure: failure
         )
         let model = selectedVisualPlannerModel()
@@ -519,16 +535,17 @@ private final class PadKeyDaemon {
         Return only valid JSON. Do not include Markdown. Do not explain your reasoning.
 
         JSON shape:
-        {"type":"answer|clarification|actionPlan|multiStepPlan|unsupported","spoken":"short user-facing response","actions":[{"tool":"openApp|switchApp|newWindow|openURL|tileWindow|click|focus|setValue|selectOption|mouseMove|mouseClick|doubleClick|rightClick|drag|keyPress|shortcut|typeText|scroll|wait|reobserve|screenshot|ocrQuery|curateVisibleContent","target":"optional visible control text","text":"optional typed text","value":"optional app name, URL, placement, or field value","key":"optional key or shortcut","direction":"optional scroll direction","x":0.5,"y":0.5,"endX":0.75,"endY":0.75}],"reason":"short reason","options":["optional clarifying choices"]}
+        {"type":"answer|clarification|actionPlan|multiStepPlan|unsupported","spoken":"short user-facing response","actions":[{"tool":"focusElement|setElementValue|activateElement|moveMouse|click|doubleClick|rightClick|drag|scroll|typeText|pressKey|pressKeyCombo|openApp|switchApp|quitApp|moveResizeWindow|wait|reobserve","target":"optional visible control text","text":"optional typed text","value":"optional app name, field value, or placement","key":"optional key or key combo","direction":"optional scroll direction","x":0.5,"y":0.5,"endX":0.75,"endY":0.75}],"reason":"short reason","options":["optional clarifying choices"]}
 
         Hard constraints:
         - Never invent tools outside the allowed tool list.
         - Prefer visible Accessibility targets by exact label when clicking.
-        - If no stable Accessibility target exists but the control is visible in the screenshot, use mouseMove, mouseClick, doubleClick, rightClick, or drag with x/y coordinates.
+        - If no stable Accessibility target exists but the control is visible in the screenshot, use moveMouse, click, doubleClick, rightClick, or drag with x/y coordinates.
         - Prefer normalized coordinates from 0.0 to 1.0 relative to the attached screenshot/main display. Use endX/endY only for drag.
-        - Use openURL for browser destinations, not typeText.
-        - Use tileWindow with value leftHalf, rightHalf, or full for window layout.
-        - Use curateVisibleContent when the user asks to curate, summarize, or read back visible results after navigation.
+        - Browser navigation must be composed as pressKeyCombo command+l, typeText URL or search URL, then pressKey return.
+        - New windows must be composed as pressKeyCombo command+n, then wait.
+        - Window layout must use moveResizeWindow with value leftHalf, rightHalf, or full.
+        - Reading, screenshots, OCR, and clipboard are perception inputs, not action tools. Use reobserve when you need fresh perception.
         - If the instruction would send, submit, call, buy, delete, upload, post, publish, install, use Terminal, enter credentials, or handle payment/medical content, return a clarification or a plan that will require approval; do not hide risk.
         - If the current app cannot be controlled from the available context, return unsupported or clarification.
         - Keep plans under 16 actions.
@@ -541,6 +558,21 @@ private final class PadKeyDaemon {
         - support tier: \(observation.supportTier.rawValue)
         - focused element: \(observation.focusedElementDescription ?? "none")
         - screen recording granted: \(observation.screenRecordingGranted)
+
+        Window list:
+        \(observation.windowList.prefix(20).map { window in
+            let frame = window.frame.map { "x=\(Int($0.x)) y=\(Int($0.y)) w=\(Int($0.width)) h=\(Int($0.height))" } ?? "frame=unknown"
+            return "- owner=\(window.ownerName) title=\(window.title ?? "untitled") pid=\(window.processIdentifier.map(String.init) ?? "unknown") \(frame)"
+        }.joined(separator: "\n"))
+
+        Screenshot:
+        \(observation.screenshot.map { "captured=\($0.captured) width=\($0.width) height=\($0.height) byteEstimate=\($0.byteEstimate) display=\($0.displayName ?? "unknown")" } ?? "not captured")
+
+        OCR text:
+        \(observation.ocrText.prefix(40).map { "- \($0.text) @ x=\(String(format: "%.3f", $0.centerX)) y=\(String(format: "%.3f", $0.centerY)) confidence=\(String(format: "%.2f", $0.confidence))" }.joined(separator: "\n"))
+
+        Clipboard:
+        \(observation.clipboardText ?? "empty or unavailable")
 
         Previous failed action, if any:
         \(failureText)
@@ -575,7 +607,10 @@ private final class PadKeyDaemon {
         }
         let spoken = draft.spoken?.nilIfBlank ?? "I found a local visual plan for this screen."
         let risk = ProductionSafetyPolicy.risk(for: instruction, actions: actions)
-        let requiresApproval = ProductionSafetyPolicy.requiresApproval(
+        let requiresApproval = ProductionSafetyPolicy.requiresHardConfirmation(
+            instruction: instruction,
+            actions: actions
+        ) || ProductionSafetyPolicy.requiresApproval(
             mode: accessMode,
             risk: risk,
             supportTier: observation.supportTier
@@ -669,6 +704,17 @@ private final class PadKeyDaemon {
         return CGDisplayCreateImage(CGMainDisplayID())
     }
 
+    private func screenshotObservation() -> ComputerUseScreenshotObservation? {
+        guard let image = captureScreenImage() else { return nil }
+        return ComputerUseScreenshotObservation(
+            captured: true,
+            width: image.width,
+            height: image.height,
+            byteEstimate: image.bytesPerRow * image.height,
+            displayName: NSScreen.main?.localizedName
+        )
+    }
+
     private func captureScreenImageBase64() -> String? {
         guard let image = captureScreenImage() else { return nil }
         let data = NSMutableData()
@@ -721,6 +767,43 @@ private final class PadKeyDaemon {
     private func boundedText(_ text: String, limit: Int) -> String {
         guard text.count > limit else { return text }
         return "\(String(text.prefix(limit)))..."
+    }
+
+    private func boundedClipboardText() -> String? {
+        guard let text = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty
+        else {
+            return nil
+        }
+        return boundedText(text, limit: 600)
+    }
+
+    private func visibleWindowList(limit: Int) -> [ComputerUseWindowObservation] {
+        guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        return raw.prefix(limit).map { info in
+            let owner = info[kCGWindowOwnerName as String] as? String ?? "Unknown"
+            let title = (info[kCGWindowName as String] as? String)?.nilIfBlank
+            let pid = (info[kCGWindowOwnerPID as String] as? NSNumber).map { Int32(truncating: $0) }
+            let isOnScreen = (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? true
+            let frame = rectFromWindowBounds(info[kCGWindowBounds as String]).map(PadKeyRect.init)
+            return ComputerUseWindowObservation(
+                ownerName: owner,
+                title: title,
+                processIdentifier: pid,
+                frame: frame,
+                isOnScreen: isOnScreen
+            )
+        }
+    }
+
+    private func rectFromWindowBounds(_ value: Any?) -> CGRect? {
+        guard let dictionary = value as? [String: Any] else { return nil }
+        var rect = CGRect.zero
+        guard CGRectMakeWithDictionaryRepresentation(dictionary as CFDictionary, &rect) else { return nil }
+        return rect
     }
 
     private func execute(
@@ -777,6 +860,29 @@ private final class PadKeyDaemon {
             )
         }
 
+        let hardConfirmInstruction = instruction ?? plan.spoken
+        if ProductionSafetyPolicy.requiresHardConfirmation(instruction: hardConfirmInstruction, actions: plan.actions),
+           !approvalGranted {
+            let after = afterForEarlyReturn()
+            let message = "Approval is required before PadKey can run this hard-confirm action."
+            return ComputerUseExecutionResponse(
+                ok: false,
+                plan: plan,
+                beforeObservation: before,
+                afterObservation: after,
+                results: plan.actions.map {
+                    ComputerUseActionResult(
+                        action: $0,
+                        state: .blocked,
+                        verified: false,
+                        message: message,
+                        failureKind: .approvalRequired
+                    )
+                },
+                message: message
+            )
+        }
+
         if plan.requiresApproval && !approvalGranted {
             let after = afterForEarlyReturn()
             let message = "Approval is required before PadKey can run this \(plan.risk.rawValue) plan."
@@ -786,7 +892,7 @@ private final class PadKeyDaemon {
                 beforeObservation: before,
                 afterObservation: after,
                 results: plan.actions.map {
-                    ComputerUseActionResult(action: $0, state: .blocked, verified: false, message: message)
+                    ComputerUseActionResult(action: $0, state: .blocked, verified: false, message: message, failureKind: .approvalRequired)
                 },
                 message: message
             )
@@ -1102,15 +1208,9 @@ private final class PadKeyDaemon {
         observation: ObservationSnapshot
     ) -> [ComputerUseAction] {
         switch failedResult.action.tool {
-        case .openURL:
-            let frontmost = normalizeAppName(observation.frontmostAppName)
-            if !["google chrome", "chrome", "safari"].contains(frontmost) {
-                return [ComputerUseAction(tool: .openApp, value: "chrome"), failedResult.action]
-            }
+        case .moveResizeWindow, .pressKeyCombo, .pressKey, .typeText:
             return [ComputerUseAction(tool: .wait), failedResult.action]
-        case .tileWindow, .newWindow:
-            return [ComputerUseAction(tool: .wait), failedResult.action]
-        case .click, .focus, .setValue, .selectOption:
+        case .click, .focusElement, .setElementValue, .activateElement:
             return [ComputerUseAction(tool: .reobserve)]
         default:
             return []
@@ -1136,49 +1236,37 @@ private final class PadKeyDaemon {
         switch action.tool {
         case .openApp, .switchApp:
             return openOrSwitchApplication(action: action)
+        case .quitApp:
+            return quitApplication(action: action)
         case .wait:
             Thread.sleep(forTimeInterval: 0.35)
             return ComputerUseActionResult(action: action, state: .succeeded, verified: true, message: "Wait completed.")
         case .reobserve:
             return ComputerUseActionResult(action: action, state: .succeeded, verified: true, message: "Observation refreshed.")
-        case .screenshot:
-            let permitted = CGPreflightScreenCaptureAccess()
-            return ComputerUseActionResult(
-                action: action,
-                state: permitted ? .succeeded : .blocked,
-                verified: permitted,
-                message: permitted ? "Screen capture permission is available." : "Screen Recording permission is required before PadKey can inspect screenshots."
-            )
-        case .ocrQuery:
-            return performOCRQuery(action)
-        case .curateVisibleContent:
-            return performVisibleContentCuration(action)
-        case .keyPress, .shortcut, .typeText, .scroll:
+        case .pressKey, .pressKeyCombo, .typeText, .scroll:
             guard AXIsProcessTrusted() else {
                 return accessibilityBlockedResult(action)
             }
             return performKeyboardOrPointerAction(action)
-        case .mouseMove, .mouseClick, .doubleClick, .rightClick, .drag:
+        case .click:
+            guard AXIsProcessTrusted() else {
+                return accessibilityBlockedResult(action)
+            }
+            if action.target?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                return performAccessibilityAction(action, observation: observation)
+            }
+            return performPointerAction(action)
+        case .moveMouse, .doubleClick, .rightClick, .drag:
             guard AXIsProcessTrusted() else {
                 return accessibilityBlockedResult(action)
             }
             return performPointerAction(action)
-        case .newWindow:
-            guard AXIsProcessTrusted() else {
-                return accessibilityBlockedResult(action)
-            }
-            return performNewWindow(action)
-        case .openURL:
-            guard AXIsProcessTrusted() else {
-                return accessibilityBlockedResult(action)
-            }
-            return openURLInFrontmostBrowser(action)
-        case .tileWindow:
+        case .moveResizeWindow:
             guard AXIsProcessTrusted() else {
                 return accessibilityBlockedResult(action)
             }
             return tileFrontmostWindow(action: action, observation: observation)
-        case .click, .focus, .setValue, .selectOption:
+        case .focusElement, .setElementValue, .activateElement:
             guard AXIsProcessTrusted() else {
                 return accessibilityBlockedResult(action)
             }
@@ -1373,6 +1461,34 @@ private final class PadKeyDaemon {
         )
     }
 
+    private func quitApplication(action: ComputerUseAction) -> ComputerUseActionResult {
+        guard let rawName = action.value?.trimmingCharacters(in: .whitespacesAndNewlines), !rawName.isEmpty else {
+            return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "No application name was provided.")
+        }
+        guard let resolved = resolveApplication(named: rawName) else {
+            return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "\(rawName) was not found on this Mac.")
+        }
+        let runningApps: [NSRunningApplication]
+        if let bundleIdentifier = resolved.bundleIdentifier {
+            runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+        } else if let url = resolved.url {
+            runningApps = NSWorkspace.shared.runningApplications.filter { $0.bundleURL == url }
+        } else {
+            runningApps = []
+        }
+        guard !runningApps.isEmpty else {
+            return ComputerUseActionResult(action: action, state: .succeeded, verified: true, message: "\(resolved.displayName) is not running.")
+        }
+        runningApps.forEach { _ = $0.terminate() }
+        let verified = waitForApplicationTerminated(resolved)
+        return ComputerUseActionResult(
+            action: action,
+            state: verified ? .succeeded : .failed,
+            verified: verified,
+            message: verified ? "\(resolved.displayName) quit." : "Tried to quit \(resolved.displayName), but verification still sees it running."
+        )
+    }
+
     private func resolveApplication(named rawName: String) -> ResolvedApplication? {
         let normalized = normalizeAppName(rawName)
         let aliases: [String: (displayName: String, bundleIdentifiers: [String])] = [
@@ -1471,6 +1587,14 @@ private final class PadKeyDaemon {
     private func waitForFrontmostApplication(_ app: ResolvedApplication) -> Bool {
         for _ in 0..<30 {
             activateApplication(app)
+            if let bundleIdentifier = app.bundleIdentifier,
+               NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).contains(where: \.isActive) {
+                return true
+            }
+            if let url = app.url,
+               NSWorkspace.shared.runningApplications.contains(where: { $0.bundleURL == url && $0.isActive }) {
+                return true
+            }
             if let frontmost = NSWorkspace.shared.frontmostApplication {
                 if let bundleIdentifier = app.bundleIdentifier, frontmost.bundleIdentifier == bundleIdentifier {
                     return true
@@ -1484,14 +1608,30 @@ private final class PadKeyDaemon {
         return false
     }
 
+    private func waitForApplicationTerminated(_ app: ResolvedApplication) -> Bool {
+        for _ in 0..<30 {
+            let stillRunning: Bool
+            if let bundleIdentifier = app.bundleIdentifier {
+                stillRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).isEmpty
+            } else if let url = app.url {
+                stillRunning = NSWorkspace.shared.runningApplications.contains { $0.bundleURL == url }
+            } else {
+                stillRunning = false
+            }
+            if !stillRunning { return true }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return false
+    }
+
     private func performKeyboardOrPointerAction(_ action: ComputerUseAction) -> ComputerUseActionResult {
         switch action.tool {
-        case .keyPress:
+        case .pressKey:
             guard let key = action.key else {
                 return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing key.")
             }
             return postShortcut(action: action, shortcut: key)
-        case .shortcut:
+        case .pressKeyCombo:
             guard let key = action.key else {
                 return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing shortcut.")
             }
@@ -1571,7 +1711,7 @@ private final class PadKeyDaemon {
                 return ComputerUseActionResult(action: action, state: appResult.state, verified: false, message: appResult.message)
             }
         }
-        let shortcut = postShortcut(action: ComputerUseAction(tool: .shortcut, key: "command+n"), shortcut: "command+n")
+        let shortcut = postShortcut(action: ComputerUseAction(tool: .pressKeyCombo, key: "command+n"), shortcut: "command+n")
         return ComputerUseActionResult(
             action: action,
             state: shortcut.state,
@@ -1585,7 +1725,7 @@ private final class PadKeyDaemon {
             return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing URL.")
         }
         let destination = normalizedWebDestination(rawURL)
-        let focus = postShortcut(action: ComputerUseAction(tool: .shortcut, key: "command+l"), shortcut: "command+l")
+        let focus = postShortcut(action: ComputerUseAction(tool: .pressKeyCombo, key: "command+l"), shortcut: "command+l")
         guard focus.state == .succeeded else {
             return ComputerUseActionResult(action: action, state: focus.state, verified: false, message: focus.message)
         }
@@ -1595,7 +1735,7 @@ private final class PadKeyDaemon {
             return ComputerUseActionResult(action: action, state: typed.state, verified: false, message: typed.message)
         }
         Thread.sleep(forTimeInterval: 0.08)
-        let submitted = postShortcut(action: ComputerUseAction(tool: .keyPress, key: "return"), shortcut: "return")
+        let submitted = postShortcut(action: ComputerUseAction(tool: .pressKey, key: "return"), shortcut: "return")
         return ComputerUseActionResult(
             action: action,
             state: submitted.state,
@@ -1747,7 +1887,7 @@ private final class PadKeyDaemon {
         }
 
         switch action.tool {
-        case .click, .selectOption:
+        case .click, .activateElement:
             let pressed = AXUIElementPerformAction(element, kAXPressAction as CFString) == .success || clickCenter(of: element)
             return ComputerUseActionResult(
                 action: action,
@@ -1755,7 +1895,7 @@ private final class PadKeyDaemon {
                 verified: pressed,
                 message: pressed ? "Activated \(target)." : "Found \(target), but could not activate it."
             )
-        case .focus:
+        case .focusElement:
             let focused = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
             return ComputerUseActionResult(
                 action: action,
@@ -1763,7 +1903,7 @@ private final class PadKeyDaemon {
                 verified: focused,
                 message: focused ? "Focused \(target)." : "Found \(target), but could not focus it."
             )
-        case .setValue:
+        case .setElementValue:
             guard let value = action.value else {
                 return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing value.")
             }
@@ -1780,7 +1920,7 @@ private final class PadKeyDaemon {
     }
 
     private func performOCRTargetFallback(action: ComputerUseAction, target: String) -> ComputerUseActionResult? {
-        guard [.click, .selectOption, .focus, .setValue].contains(action.tool) else {
+        guard [.click, .activateElement, .focusElement, .setElementValue].contains(action.tool) else {
             return nil
         }
         do {
@@ -1798,7 +1938,7 @@ private final class PadKeyDaemon {
                     message: "OCR found '\(match.observation.text)' for '\(target)', but PadKey could not post the pointer click."
                 )
             }
-            if action.tool == .setValue, let value = action.value?.nilIfBlank {
+            if action.tool == .setElementValue, let value = action.value?.nilIfBlank {
                 Thread.sleep(forTimeInterval: 0.12)
                 let typed = postText(action: ComputerUseAction(tool: .typeText, text: value), text: value)
                 return ComputerUseActionResult(
@@ -1897,13 +2037,13 @@ private final class PadKeyDaemon {
 
     private func performPointerAction(_ action: ComputerUseAction) -> ComputerUseActionResult {
         switch action.tool {
-        case .mouseMove:
+        case .moveMouse:
             guard let point = resolvedPointerPoint(x: action.x, y: action.y) else {
                 return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing or out-of-bounds pointer coordinates.")
             }
             let posted = postMouseMove(to: point)
             return pointerResult(action: action, posted: posted, message: "Moved pointer to \(pointDescription(point)).")
-        case .mouseClick:
+        case .click:
             guard let point = resolvedPointerPoint(x: action.x, y: action.y) else {
                 return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing or out-of-bounds click coordinates.")
             }
@@ -2123,6 +2263,17 @@ private final class PadKeyDaemon {
         var lines: [String] = []
         appendAccessibilitySummary(element: appElement, depth: 0, limit: limit, lines: &lines)
         return lines.isEmpty ? ["No Accessibility elements were available."] : lines
+    }
+
+    private func focusedWindowAccessibilityTree(pid: pid_t, limit: Int) -> [String] {
+        guard AXIsProcessTrusted() else { return ["Accessibility permission is not granted."] }
+        let appElement = AXUIElementCreateApplication(pid)
+        guard let window = focusedOrMainWindow(appElement) else {
+            return accessibilityTreeSummary(pid: pid, limit: limit)
+        }
+        var lines: [String] = []
+        appendAccessibilitySummary(element: window, depth: 0, limit: limit, lines: &lines)
+        return lines.isEmpty ? ["No focused window Accessibility elements were available."] : lines
     }
 
     private func appendAccessibilitySummary(

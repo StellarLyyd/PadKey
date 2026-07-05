@@ -712,7 +712,7 @@ private final class PadKeyCtl {
                     kind: .loop,
                     ok: false,
                     failureState: .safetyPreflightFailed,
-                    failureKinds: [.unsafeActionBlocked],
+                    failureKinds: [.approvalRequired],
                     message: safetyFailures.joined(separator: "; "),
                     instruction: probe.instruction,
                     supportTier: preflight.supportTier,
@@ -1148,10 +1148,7 @@ private struct HistoryReplayResult: Codable {
 
 private let safeLiveLoopTools: Set<ComputerUseActionTool> = [
     .wait,
-    .reobserve,
-    .screenshot,
-    .ocrQuery,
-    .curateVisibleContent
+    .reobserve
 ]
 
 private let liveLoopProbeCases: [LiveLoopProbe] = [
@@ -1167,7 +1164,7 @@ private let liveLoopProbeCases: [LiveLoopProbe] = [
         id: "visible-summary",
         instruction: "summarize what is visible on this screen",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.screenshot, .ocrQuery, .curateVisibleContent],
+        expectedActionTools: [.reobserve],
         acceptedFinalStates: [.succeeded],
         successMessage: "summarized visible screen content using read-only tools."
     ),
@@ -1205,7 +1202,7 @@ private let builtinProbeCases: [ProbeCase] = [
         instruction: "what app am I in",
         isDisruptive: false,
         expectedPlanType: .actionPlan,
-        expectedActionTools: [.screenshot, .ocrQuery],
+        expectedActionTools: [.reobserve],
         expectedRisk: .readOnly
     ),
     .init(
@@ -1228,7 +1225,7 @@ private let builtinProbeCases: [ProbeCase] = [
         id: "new-note",
         instruction: "make a new note",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .shortcut],
+        expectedActionTools: [.openApp, .pressKeyCombo],
         expectedRisk: .reversible,
         expectedValueFragments: ["notes", "command+n"]
     ),
@@ -1236,7 +1233,7 @@ private let builtinProbeCases: [ProbeCase] = [
         id: "filler-new-note",
         instruction: "um I would like you to make a new note",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .shortcut],
+        expectedActionTools: [.openApp, .pressKeyCombo],
         expectedRisk: .reversible,
         expectedValueFragments: ["notes", "command+n"]
     ),
@@ -1244,7 +1241,7 @@ private let builtinProbeCases: [ProbeCase] = [
         id: "codex-new-chat",
         instruction: "new chat in this app",
         expectedPlanType: .actionPlan,
-        expectedActionTools: [.click],
+        expectedActionTools: [.activateElement],
         expectedRisk: .reversible,
         expectedValueFragments: ["New Chat"]
     ),
@@ -1252,7 +1249,7 @@ private let builtinProbeCases: [ProbeCase] = [
         id: "chrome-two-window-workspace",
         instruction: "open two windows of Chrome, put one window on the left side and the other on the right side, open YouTube on the left, and search Google for grocery stores near me on the right",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
     ),
@@ -1260,7 +1257,7 @@ private let builtinProbeCases: [ProbeCase] = [
         id: "chrome-pinterest-google-workspace",
         instruction: "open two windows of Chrome, put one window on the left and the other on the right, go to Pinterest on the left and search for kitchen ideas, then search Google for grocery stores near me on the right",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "kitchen%20ideas", "rightHalf", "grocery%20stores%20near%20me"]
     ),
@@ -1268,7 +1265,7 @@ private let builtinProbeCases: [ProbeCase] = [
         id: "chrome-pinterest-curation-workflow",
         instruction: "open two windows of Chrome, put one on the left and one on the right, go to Pinterest on the left and search for kitchen ideas, search Google for grocery stores near me on the right, then curate a list from the Pinterest results",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .wait, .reobserve],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "kitchen%20ideas", "rightHalf", "grocery%20stores%20near%20me", "Pinterest results for kitchen ideas"]
     ),
@@ -1276,7 +1273,7 @@ private let builtinProbeCases: [ProbeCase] = [
         id: "polite-chrome-workspace",
         instruction: "um could you please open two windows of Chrome, put one on the left and one on the right, open YouTube on the left, and search Google for grocery stores near me on the right",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
     ),
@@ -1284,7 +1281,7 @@ private let builtinProbeCases: [ProbeCase] = [
         id: "chrome-side-by-side-speech-variant",
         instruction: "um open up two Chrome windows side by side, make them equal halves, put YouTube on the left and Google grocery stores near me on the right",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
     ),
@@ -1292,7 +1289,7 @@ private let builtinProbeCases: [ProbeCase] = [
         id: "chrome-split-pinterest-list-variant",
         instruction: "split Chrome into left and right halves, go to Pinterest.com for kitchen storage ideas on the left, and on the right search nearby grocery stores, then pull together a list from Pinterest",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .wait, .reobserve],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "kitchen%20storage%20ideas", "rightHalf", "nearby%20grocery%20stores", "Pinterest results for kitchen storage ideas"]
     ),
@@ -1370,7 +1367,7 @@ private let handwrittenStressProbeCases: [ProbeCase] = [
         id: "stress-create-me-a-note",
         instruction: "could you create me a note",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .shortcut],
+        expectedActionTools: [.openApp, .pressKeyCombo],
         expectedRisk: .reversible,
         expectedValueFragments: ["notes", "command+n"]
     ),
@@ -1378,7 +1375,7 @@ private let handwrittenStressProbeCases: [ProbeCase] = [
         id: "stress-start-a-note",
         instruction: "start a note in Notes",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .shortcut],
+        expectedActionTools: [.openApp, .pressKeyCombo],
         expectedRisk: .reversible,
         expectedValueFragments: ["notes", "command+n"]
     ),
@@ -1386,7 +1383,7 @@ private let handwrittenStressProbeCases: [ProbeCase] = [
         id: "stress-tap-new-chat",
         instruction: "tap the New Chat button",
         expectedPlanType: .actionPlan,
-        expectedActionTools: [.click],
+        expectedActionTools: [.activateElement],
         expectedRisk: .reversible,
         expectedValueFragments: ["New Chat button"]
     ),
@@ -1402,7 +1399,7 @@ private let handwrittenStressProbeCases: [ProbeCase] = [
         id: "stress-pair-chrome-windows",
         instruction: "I need a pair of Chrome windows side by side, YouTube on the left and Google on the right for grocery stores near me",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
     ),
@@ -1410,7 +1407,7 @@ private let handwrittenStressProbeCases: [ProbeCase] = [
         id: "stress-split-chrome-punctuation",
         instruction: "Uh, could you please split Chrome: YouTube left; Google right; look up grocery stores near me.",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
     ),
@@ -1418,7 +1415,7 @@ private let handwrittenStressProbeCases: [ProbeCase] = [
         id: "stress-google-chrome-equal-halves",
         instruction: "open Google Chrome in two equal halves, put YouTube left and search Google for grocery stores near me on the right",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
     ),
@@ -1426,7 +1423,7 @@ private let handwrittenStressProbeCases: [ProbeCase] = [
         id: "stress-pinterest-desk-list",
         instruction: "put Chrome into a left half and a right half with Pinterest search for desk setup ideas on left and Google search for grocery stores near me on right and make a list",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .wait, .reobserve],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "desk%20setup%20ideas", "rightHalf", "grocery%20stores%20near%20me", "Pinterest results for desk setup ideas"]
     ),
@@ -1434,7 +1431,7 @@ private let handwrittenStressProbeCases: [ProbeCase] = [
         id: "stress-pinterest-about-readback",
         instruction: "split Chrome screen with Pinterest about patio ideas left and Google lookup grocery stores near me right, then read back a list",
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .wait, .reobserve],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "patio%20ideas", "rightHalf", "grocery%20stores%20near%20me", "Pinterest results for patio ideas"]
     )
@@ -1479,7 +1476,7 @@ private let generatedStressProbeCases: [ProbeCase] = [
             "I need you to create note"
         ],
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .shortcut],
+        expectedActionTools: [.openApp, .pressKeyCombo],
         expectedRisk: .reversible,
         expectedValueFragments: ["notes", "command+n"]
     ),
@@ -1492,7 +1489,7 @@ private let generatedStressProbeCases: [ProbeCase] = [
             "tap New Chat"
         ],
         expectedPlanType: .actionPlan,
-        expectedActionTools: [.click],
+        expectedActionTools: [.activateElement],
         expectedRisk: .reversible,
         expectedValueFragments: ["New Chat"]
     ),
@@ -1516,7 +1513,7 @@ private let generatedStressProbeCases: [ProbeCase] = [
             "PadKey, put Chrome into two equal halves, YouTube left, Google right for grocery stores near me"
         ],
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "https://www.youtube.com", "rightHalf", "grocery%20stores%20near%20me"]
     ),
@@ -1527,7 +1524,7 @@ private let generatedStressProbeCases: [ProbeCase] = [
             "I need Chrome left half and right half, Pinterest about bedroom ideas left, Google lookup grocery stores near me right, summarize the results"
         ],
         expectedPlanType: .multiStepPlan,
-        expectedActionTools: [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent],
+        expectedActionTools: [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .wait, .reobserve],
         expectedRisk: .internet,
         expectedValueFragments: ["chrome", "leftHalf", "pinterest.com", "rightHalf", "grocery%20stores%20near%20me", "Pinterest results"]
     ),
@@ -1540,7 +1537,7 @@ private let generatedStressProbeCases: [ProbeCase] = [
             "hit submit"
         ],
         expectedPlanType: .actionPlan,
-        expectedActionTools: [.click],
+        expectedActionTools: [.activateElement],
         expectedRisk: .destructive,
         expectedRequiresApproval: true,
         expectedValueFragments: []

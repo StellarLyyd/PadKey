@@ -255,11 +255,7 @@ enum PadKeyDaemonCommandMapper {
     }
 
     private static func shouldFallbackToLegacy(_ audited: ComputerUseAuditedLoopResponse) -> Bool {
-        guard !audited.loop.ok else { return false }
-        return audited.report.failureKinds.contains(.modelUnavailable)
-            || audited.report.failureKinds.contains(.plannerExhausted)
-            || audited.loop.finalState == .failed
-            || audited.loop.finalState == .maxIterationsReached
+        false
     }
 
     private static func spokenText(
@@ -284,7 +280,6 @@ enum PadKeyDaemonCommandMapper {
         report: ComputerUseCompletionReport
     ) -> String {
         let failures = report.failureKinds
-            .filter { $0 != .none }
             .map(\.rawValue)
             .joined(separator: ", ")
         let suffix = failures.isEmpty ? "" : " Failure: \(failures)."
@@ -318,7 +313,6 @@ enum PadKeyDaemonCommandMapper {
 
     private static func messageText(for report: ComputerUseCompletionReport) -> String? {
         let failures = report.failureKinds
-            .filter { $0 != .none }
             .map(\.rawValue)
             .joined(separator: ", ")
         return failures.isEmpty ? report.nextStep : "\(report.nextStep) [\(failures)]"

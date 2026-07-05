@@ -62,6 +62,14 @@ final class MacCommandTests: XCTestCase {
             MacCommandParser.parse("Open two windows of Chrome and put one on the left and one on the right"),
             .computerControl("Open two windows of Chrome and put one on the left and one on the right")
         )
+        XCTAssertEqual(
+            MacCommandParser.parse("Open Google.com in Safari"),
+            .computerControl("Open Google.com in Safari")
+        )
+        XCTAssertEqual(
+            MacCommandParser.parse("Search for grocery stores near me in Safari"),
+            .computerControl("Search for grocery stores near me in Safari")
+        )
     }
 
     func testOrdinaryDictationIsNotIntercepted() {
@@ -82,8 +90,8 @@ final class MacCommandTests: XCTestCase {
     }
 
     func testHoldToTalkDirectCommandParsing() {
-        XCTAssertEqual(MacCommandParser.parse("Open app Safari"), .openApplication("Safari"))
-        XCTAssertEqual(MacCommandParser.parse("Can you open Safari"), .openApplication("Safari"))
+        XCTAssertEqual(MacCommandParser.parse("Open app Safari"), .computerControl("Open app Safari"))
+        XCTAssertEqual(MacCommandParser.parse("Can you open Safari"), .computerControl("open Safari"))
         XCTAssertEqual(MacCommandParser.parse("Please launch Safari"), .openApplication("Safari"))
         XCTAssertEqual(MacCommandParser.parse("Launch Chrome"), .openApplication("Chrome"))
         XCTAssertEqual(MacCommandParser.parse("Switch to Google Chrome"), .openApplication("Google Chrome"))

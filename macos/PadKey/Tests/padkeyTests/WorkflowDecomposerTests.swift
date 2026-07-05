@@ -25,21 +25,23 @@ final class WorkflowDecomposerTests: XCTestCase {
         ])
         XCTAssertEqual(decomposition.plannerActions.map(\.tool), [
             .openApp,
-            .newWindow,
+            .pressKeyCombo,
             .wait,
-            .tileWindow,
-            .openURL,
-            .newWindow,
+            .moveResizeWindow,
+            .pressKeyCombo,
+            .typeText,
+            .pressKey,
+            .pressKeyCombo,
             .wait,
-            .tileWindow,
-            .openURL,
+            .moveResizeWindow,
+            .pressKeyCombo,
+            .typeText,
+            .pressKey,
             .wait,
-            .screenshot,
-            .ocrQuery,
-            .curateVisibleContent
+            .reobserve
         ])
         XCTAssertTrue(decomposition.milestones.allSatisfy { !$0.verificationCriteria.isEmpty })
-        XCTAssertTrue(decomposition.plannerActions.compactMap(\.value).contains { $0.contains("grocery%20stores%20near%20me") })
+        XCTAssertTrue(decomposition.plannerActions.compactMap { $0.value ?? $0.text }.contains { $0.contains("grocery%20stores%20near%20me") })
     }
 
     func testNaturalNoteWorkflowSupportsContentEntry() {
@@ -50,7 +52,7 @@ final class WorkflowDecomposerTests: XCTestCase {
 
         XCTAssertEqual(decomposition.planType, .multiStepPlan)
         XCTAssertEqual(decomposition.milestones.map(\.kind), [.openApplication, .noteCreation, .contentEntry])
-        XCTAssertEqual(decomposition.plannerActions.map(\.tool), [.openApp, .shortcut, .typeText])
+        XCTAssertEqual(decomposition.plannerActions.map(\.tool), [.openApp, .pressKeyCombo, .typeText])
         XCTAssertEqual(decomposition.plannerActions.last?.text, "buy coffee tomorrow")
         XCTAssertEqual(decomposition.overallRisk, .externalWrite)
         XCTAssertFalse(decomposition.requiresApproval)
@@ -79,7 +81,7 @@ final class WorkflowDecomposerTests: XCTestCase {
         XCTAssertEqual(decomposition.overallRisk, .destructive)
         XCTAssertTrue(decomposition.requiresApproval)
         XCTAssertEqual(decomposition.milestones.map(\.kind), [.openApplication, .contentEntry])
-        XCTAssertEqual(decomposition.plannerActions.map(\.tool), [.openApp, .typeText, .keyPress])
+        XCTAssertEqual(decomposition.plannerActions.map(\.tool), [.openApp, .typeText, .pressKey])
         XCTAssertEqual(decomposition.plannerActions[0].value, "terminal")
         XCTAssertEqual(decomposition.plannerActions[1].text, "ls")
         XCTAssertEqual(decomposition.plannerActions[2].key, "return")

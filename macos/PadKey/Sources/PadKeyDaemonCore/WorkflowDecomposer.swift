@@ -390,9 +390,7 @@ public enum WorkflowDecomposer {
                 targetApplication: browser.displayName,
                 actions: [
                     ComputerUseAction(tool: .wait),
-                    ComputerUseAction(tool: .screenshot),
-                    ComputerUseAction(tool: .ocrQuery, value: context),
-                    ComputerUseAction(tool: .curateVisibleContent, value: context)
+                    ComputerUseAction(tool: .reobserve)
                 ],
                 verificationCriteria: [
                     WorkflowVerificationCriterion(
@@ -427,7 +425,7 @@ public enum WorkflowDecomposer {
             sourceFragment: "\(side) window",
             targetApplication: browser.displayName,
             actions: [
-                ComputerUseAction(tool: .newWindow, value: browser.actionValue),
+                ComputerUseAction(tool: .pressKeyCombo, key: "command+n"),
                 ComputerUseAction(tool: .wait)
             ],
             verificationCriteria: [
@@ -446,7 +444,7 @@ public enum WorkflowDecomposer {
             sourceFragment: "\(side) half",
             targetApplication: browser.displayName,
             windowPlacement: placement,
-            actions: [ComputerUseAction(tool: .tileWindow, value: placement)],
+            actions: [ComputerUseAction(tool: .moveResizeWindow, value: placement)],
             verificationCriteria: [
                 WorkflowVerificationCriterion(
                     signal: .windowPlacement,
@@ -491,7 +489,7 @@ public enum WorkflowDecomposer {
             sourceFragment: destination.sourceFragment,
             targetApplication: browser.displayName,
             windowPlacement: placement,
-            actions: [ComputerUseAction(tool: .openURL, value: destination.url)],
+            actions: primitiveNavigateActions(destination: destination.url),
             verificationCriteria: [
                 WorkflowVerificationCriterion(
                     signal: .urlLoaded,
@@ -534,7 +532,7 @@ public enum WorkflowDecomposer {
             title: "Create new note",
             sourceFragment: normalized,
             targetApplication: "Notes",
-            actions: [ComputerUseAction(tool: .shortcut, key: "command+n")],
+            actions: [ComputerUseAction(tool: .pressKeyCombo, key: "command+n")],
             verificationCriteria: [
                 WorkflowVerificationCriterion(
                     signal: .noteCreated,
@@ -624,7 +622,7 @@ public enum WorkflowDecomposer {
                 sourceFragment: "\(assignment.app.displayName) \(assignment.side)",
                 targetApplication: assignment.app.displayName,
                 windowPlacement: assignment.placement,
-                actions: [ComputerUseAction(tool: .tileWindow, value: assignment.placement)],
+                actions: [ComputerUseAction(tool: .moveResizeWindow, value: assignment.placement)],
                 verificationCriteria: [
                     WorkflowVerificationCriterion(
                         signal: .windowPlacement,
@@ -747,7 +745,7 @@ public enum WorkflowDecomposer {
                 sourceFragment: "new window",
                 targetApplication: browser.displayName,
                 actions: [
-                    ComputerUseAction(tool: .newWindow, value: browser.actionValue),
+                    ComputerUseAction(tool: .pressKeyCombo, key: "command+n"),
                     ComputerUseAction(tool: .wait)
                 ],
                 verificationCriteria: [
@@ -768,7 +766,7 @@ public enum WorkflowDecomposer {
                 title: destination.isSearch ? "Search \(destination.label)" : "Open \(destination.label)",
                 sourceFragment: destination.sourceFragment,
                 targetApplication: browser.displayName,
-                actions: [ComputerUseAction(tool: .openURL, value: destination.url)],
+                actions: primitiveNavigateActions(destination: destination.url),
                 verificationCriteria: [
                     WorkflowVerificationCriterion(
                         signal: .urlLoaded,
@@ -853,7 +851,7 @@ public enum WorkflowDecomposer {
             targetApplication: "Terminal",
             actions: [
                 ComputerUseAction(tool: .typeText, text: shellCommand),
-                ComputerUseAction(tool: .keyPress, key: "return")
+                ComputerUseAction(tool: .pressKey, key: "return")
             ],
             verificationCriteria: [
                 WorkflowVerificationCriterion(
@@ -1313,6 +1311,14 @@ private func browserDestination(from phrase: String, side: String?, fullCommand:
         )
     }
     return nil
+}
+
+private func primitiveNavigateActions(destination: String) -> [ComputerUseAction] {
+    [
+        ComputerUseAction(tool: .pressKeyCombo, key: "command+l"),
+        ComputerUseAction(tool: .typeText, text: destination),
+        ComputerUseAction(tool: .pressKey, key: "return")
+    ]
 }
 
 private func splitClauses(_ command: String) -> [String] {

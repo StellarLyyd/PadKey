@@ -70,11 +70,14 @@ enum MacCommandParser {
         if looksLikeCompoundComputerControl(command) {
             return .computerControl(command)
         }
+        if looksLikeBrowserComputerControl(command) {
+            return .computerControl(command)
+        }
         if let value = capture(command, #"^(?:open|launch|start|switch\s+to|focus|bring\s+up)\s+(?:the\s+)?(?:app\s+)?(.+)$"#) {
             return .openApplication(value)
         }
-        if let value = capture(command, #"^(?:search\s+(?:the\s+)?web\s+for|search\s+for|google|look\s+up)\s+(.+)$"#) {
-            return .browserSearch(value)
+        if capture(command, #"^(?:search\s+(?:the\s+)?web\s+for|search\s+for|google|look\s+up)\s+(.+)$"#) != nil {
+            return .computerControl(command)
         }
         if command.range(of: #"^summarize\s+(?:this\s+)?page$"#, options: [.regularExpression, .caseInsensitive]) != nil {
             return .summarizePage
@@ -173,6 +176,20 @@ enum MacCommandParser {
             guard range.location != NSNotFound, let swiftRange = Range(range, in: text) else { return "" }
             return String(text[swiftRange]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
+    }
+
+    private static func looksLikeBrowserComputerControl(_ command: String) -> Bool {
+        let lower = command.lowercased()
+        let startsLikeBrowserWork = lower.range(
+            of: #"^(open|go to|navigate to|search|search for|google|look up)\b"#,
+            options: .regularExpression
+        ) != nil
+        guard startsLikeBrowserWork else { return false }
+        return lower.contains("safari")
+            || lower.contains("chrome")
+            || lower.contains("browser")
+            || lower.contains("google")
+            || lower.range(of: #"\b[a-z0-9-]+\.(com|org|net|edu|io|dev|app|co)\b"#, options: .regularExpression) != nil
     }
 
     private static func conversationalPrompt(from command: String) -> String? {
@@ -501,9 +518,28 @@ final class MacCommandCoordinator {
             intent: Self.voiceIntent(for: parsed),
             confidence: VoiceConfidence(hardware: nil, asr: nil, intent: parsed == .unknown ? 0.46 : 0.86, planRisk: nil),
             appName: preferredApplication?.localizedName,
-            reason: parsed == .unknown ? "No deterministic parser match; using universal agent fallback" : "Deterministic parser match",
+            reason: parsed == .unknown ? "No deterministic parser match; routing to universal loop" : "Intent classified before universal loop",
             metadata: ["parserResult": String(describing: parsed)]
         ))
+        if parsed != .confirm, case .conversation = parsed {
+            // Conversation is handled below.
+        } else if parsed != .confirm {
+            executeDaemonComputerUseLoop(
+                transcript,
+                command: transcript,
+                application: preferredApplication,
+                fallback: { [weak self] in
+                    self?.finish(.failure(
+                        intent: "daemon_unavailable",
+                        spoken: "padkeyd is unavailable, so I cannot safely run a computer-control action.",
+                        frontmostApp: preferredApplication?.localizedName,
+                        message: "Universal actions do not fall back to legacy handlers."
+                    ), command: transcript, completion: completion)
+                },
+                completion: completion
+            )
+            return
+        }
         switch parsed {
         case .confirm:
             guard let pending = Array(pendingConfirmations.values).last else {
@@ -993,11 +1029,16 @@ final class MacCommandCoordinator {
                         type: .sessionFailed,
                         text: instruction,
                         appName: application?.localizedName,
-                        reason: "padkeyd unavailable; falling back to app coordinator: \(error.localizedDescription)",
+                        reason: "padkeyd unavailable; universal actions do not fall back to legacy handlers: \(error.localizedDescription)",
                         failureReason: .localModelUnavailable,
-                        metadata: ["runtime": "padkeyd", "fallback": "legacy"]
+                        metadata: ["runtime": "padkeyd", "fallback": "disabled"]
                     ))
-                    fallback()
+                    self.finish(.failure(
+                        intent: "daemon_unavailable",
+                        spoken: "padkeyd is unavailable, so I cannot safely run that computer-control action.",
+                        frontmostApp: application?.localizedName,
+                        message: error.localizedDescription
+                    ), command: command, completion: completion)
 
                 case .success(let result):
                     if result.shouldFallbackToLegacy {
@@ -1005,11 +1046,11 @@ final class MacCommandCoordinator {
                             type: .sessionFailed,
                             text: instruction,
                             appName: result.response.frontmostApp ?? application?.localizedName,
-                            reason: "padkeyd returned \(result.response.intent); falling back to app coordinator",
+                            reason: "padkeyd returned \(result.response.intent); legacy fallback is disabled",
                             failureReason: Self.failureReason(for: result.response),
-                            metadata: ["runtime": "padkeyd", "fallback": "legacy"]
+                            metadata: ["runtime": "padkeyd", "fallback": "disabled"]
                         ))
-                        fallback()
+                        self.finish(result.response, command: command, completion: completion)
                         return
                     }
 

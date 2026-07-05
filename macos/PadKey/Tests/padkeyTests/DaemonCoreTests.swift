@@ -46,7 +46,7 @@ final class DaemonCoreTests: XCTestCase {
         let clickPlan = ComputerUsePlan(
             type: .actionPlan,
             spoken: "Clicking there.",
-            actions: [ComputerUseAction(tool: .mouseClick)],
+            actions: [ComputerUseAction(tool: .click)],
             risk: .reversible,
             requiresApproval: false,
             supportTier: .fullySupported,
@@ -73,8 +73,8 @@ final class DaemonCoreTests: XCTestCase {
             type: .multiStepPlan,
             spoken: "Using visible screen controls.",
             actions: [
-                ComputerUseAction(tool: .mouseMove, x: 0.5, y: 0.5),
-                ComputerUseAction(tool: .mouseClick, x: 0.5, y: 0.5),
+                ComputerUseAction(tool: .moveMouse, x: 0.5, y: 0.5),
+                ComputerUseAction(tool: .click, x: 0.5, y: 0.5),
                 ComputerUseAction(tool: .doubleClick, x: 0.25, y: 0.35),
                 ComputerUseAction(tool: .rightClick, x: 0.75, y: 0.35),
                 ComputerUseAction(tool: .drag, x: 0.2, y: 0.2, endX: 0.8, endY: 0.8)
@@ -95,7 +95,7 @@ final class DaemonCoreTests: XCTestCase {
         let first = ComputerUsePlan(
             type: .actionPlan,
             spoken: "Clicking first point.",
-            actions: [ComputerUseAction(tool: .mouseClick, x: 0.25, y: 0.25)],
+            actions: [ComputerUseAction(tool: .click, x: 0.25, y: 0.25)],
             risk: .reversible,
             requiresApproval: false,
             supportTier: .fullySupported,
@@ -104,7 +104,7 @@ final class DaemonCoreTests: XCTestCase {
         let second = ComputerUsePlan(
             type: .actionPlan,
             spoken: "Clicking second point.",
-            actions: [ComputerUseAction(tool: .mouseClick, x: 0.75, y: 0.75)],
+            actions: [ComputerUseAction(tool: .click, x: 0.75, y: 0.75)],
             risk: .reversible,
             requiresApproval: false,
             supportTier: .fullySupported,
@@ -161,7 +161,7 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(plan.type, .multiStepPlan)
         XCTAssertEqual(plan.risk, .destructive)
         XCTAssertTrue(plan.requiresApproval)
-        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .typeText, .keyPress])
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .typeText, .pressKey])
         XCTAssertEqual(plan.actions[0].value, "terminal")
         XCTAssertEqual(plan.actions[1].text, "ls")
         XCTAssertEqual(plan.actions[2].key, "return")
@@ -314,12 +314,12 @@ final class DaemonCoreTests: XCTestCase {
 
         XCTAssertEqual(cancel.type, .answer)
         XCTAssertEqual(capability.type, .answer)
-        XCTAssertEqual(switchTab.actions.map(\.tool), [.shortcut])
+        XCTAssertEqual(switchTab.actions.map(\.tool), [.pressKeyCombo])
         XCTAssertEqual(switchTab.actions.first?.key, "control+tab")
-        XCTAssertEqual(explorerTab.actions.map(\.tool), [.click])
+        XCTAssertEqual(explorerTab.actions.map(\.tool), [.activateElement])
         XCTAssertEqual(explorerTab.actions.first?.target, "Explorer tab")
-        XCTAssertEqual(summary.actions.map(\.tool), [.screenshot, .ocrQuery, .curateVisibleContent])
-        XCTAssertEqual(secondOption.actions.map(\.tool), [.screenshot, .ocrQuery, .click])
+        XCTAssertEqual(summary.actions.map(\.tool), [.reobserve])
+        XCTAssertEqual(secondOption.actions.map(\.tool), [.reobserve, .activateElement])
 
         for plan in [cancel, capability, switchTab, explorerTab, summary, secondOption] {
             let response = ComputerUseLoopSimulator.run(
@@ -328,7 +328,11 @@ final class DaemonCoreTests: XCTestCase {
                 plan: plan,
                 observation: observation
             )
-            XCTAssertNotEqual(response.finalState, .maxIterationsReached, plan.spoken)
+            if ComputerUseLoopAnalyzer.isContextOnly(plan) {
+                XCTAssertEqual(response.finalState, .maxIterationsReached, plan.spoken)
+            } else {
+                XCTAssertNotEqual(response.finalState, .maxIterationsReached, plan.spoken)
+            }
         }
     }
 
@@ -400,8 +404,8 @@ final class DaemonCoreTests: XCTestCase {
 
         XCTAssertFalse(report.ok)
         XCTAssertEqual(report.finalState, .maxIterationsReached)
-        XCTAssertTrue(report.failureKinds.contains(.plannerExhausted))
-        XCTAssertTrue(report.evidence.contains { $0.failureKind == .plannerExhausted })
+        XCTAssertTrue(report.failureKinds.contains(.lowConfidence))
+        XCTAssertTrue(report.evidence.contains { $0.failureKind == .lowConfidence })
     }
 
     func testLoopAuditorKeepsVerifiedActionEvidenceForSuccess() {
@@ -490,7 +494,7 @@ final class DaemonCoreTests: XCTestCase {
         ))
 
         XCTAssertEqual(plan.type, .multiStepPlan)
-        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .shortcut])
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .pressKeyCombo])
         XCTAssertEqual(plan.actions.first?.value, "notes")
         XCTAssertEqual(plan.actions.last?.key, "command+n")
         XCTAssertFalse(plan.requiresApproval)
@@ -514,7 +518,7 @@ final class DaemonCoreTests: XCTestCase {
         ))
 
         XCTAssertEqual(plan.type, .multiStepPlan)
-        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .shortcut])
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .pressKeyCombo])
     }
 
     func testDeterministicPlannerHandlesCreateMeANotePhrase() throws {
@@ -535,7 +539,7 @@ final class DaemonCoreTests: XCTestCase {
         ))
 
         XCTAssertEqual(plan.type, .multiStepPlan)
-        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .shortcut])
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .pressKeyCombo])
         XCTAssertEqual(plan.actions.first?.value, "notes")
     }
 
@@ -603,12 +607,12 @@ final class DaemonCoreTests: XCTestCase {
         ))
 
         XCTAssertEqual(plan.type, .multiStepPlan)
-        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL])
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey])
         XCTAssertEqual(plan.actions[0].value, "chrome")
         XCTAssertEqual(plan.actions[3].value, "leftHalf")
-        XCTAssertEqual(plan.actions[4].value, "https://www.youtube.com")
-        XCTAssertEqual(plan.actions[7].value, "rightHalf")
-        XCTAssertEqual(plan.actions[8].value, "https://www.google.com/search?q=grocery%20stores%20near%20me")
+        XCTAssertEqual(plan.actions[5].text, "https://www.youtube.com")
+        XCTAssertEqual(plan.actions[9].value, "rightHalf")
+        XCTAssertEqual(plan.actions[11].text, "https://www.google.com/search?q=grocery%20stores%20near%20me")
         XCTAssertEqual(plan.risk, .internet)
         XCTAssertTrue(plan.requiresApproval)
     }
@@ -630,9 +634,46 @@ final class DaemonCoreTests: XCTestCase {
             )
         ))
 
-        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL])
-        XCTAssertEqual(plan.actions[4].value, "https://www.pinterest.com/search/pins/?q=kitchen%20ideas")
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey])
+        XCTAssertEqual(plan.actions[5].text, "https://www.pinterest.com/search/pins/?q=kitchen%20ideas")
         XCTAssertFalse(plan.requiresApproval)
+    }
+
+    func testBrowserNavigationInsideNamedBrowserPlansThroughDaemon() throws {
+        let observation = ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "PadKey",
+            bundleIdentifier: nil,
+            processIdentifier: nil,
+            supportTier: .fullySupported,
+            accessibilityElementCount: 10,
+            focusedElementDescription: nil,
+            screenRecordingGranted: true,
+            ocrSummary: nil
+        )
+
+        let google = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "open Google.com in Safari",
+            accessMode: .fullAccess,
+            observation: observation
+        ))
+        let groceries = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(
+            instruction: "search for grocery stores near me in Safari",
+            accessMode: .fullAccess,
+            observation: observation
+        ))
+
+        XCTAssertEqual(google.type, .multiStepPlan)
+        XCTAssertEqual(google.actions.map(\.tool), [.openApp, .pressKeyCombo, .typeText, .pressKey])
+        XCTAssertEqual(google.actions[0].value, "safari")
+        XCTAssertEqual(google.actions[2].text, "https://google.com")
+        XCTAssertFalse(google.requiresApproval)
+
+        XCTAssertEqual(groceries.type, .multiStepPlan)
+        XCTAssertEqual(groceries.actions.map(\.tool), [.openApp, .pressKeyCombo, .typeText, .pressKey])
+        XCTAssertEqual(groceries.actions[0].value, "safari")
+        XCTAssertEqual(groceries.actions[2].text, "https://www.google.com/search?q=grocery%20stores%20near%20me")
+        XCTAssertFalse(groceries.requiresApproval)
     }
 
     func testChromeWorkspaceCurationAddsVisibleContentStage() throws {
@@ -653,8 +694,8 @@ final class DaemonCoreTests: XCTestCase {
         ))
 
         XCTAssertEqual(plan.type, .multiStepPlan)
-        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent])
-        XCTAssertEqual(plan.actions.last?.value, "Pinterest results for kitchen ideas")
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .wait, .reobserve])
+        XCTAssertEqual(plan.actions.last?.tool, .reobserve)
         XCTAssertTrue(plan.spoken.lowercased().contains("curating"))
         XCTAssertFalse(plan.spoken.lowercased().contains("still needs"))
     }
@@ -677,9 +718,9 @@ final class DaemonCoreTests: XCTestCase {
         ))
 
         XCTAssertEqual(plan.type, .multiStepPlan)
-        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL])
-        XCTAssertEqual(plan.actions[4].value, "https://www.youtube.com")
-        XCTAssertEqual(plan.actions[8].value, "https://www.google.com/search?q=grocery%20stores%20near%20me")
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey])
+        XCTAssertEqual(plan.actions[5].text, "https://www.youtube.com")
+        XCTAssertEqual(plan.actions[11].text, "https://www.google.com/search?q=grocery%20stores%20near%20me")
     }
 
     func testChromeWorkspaceHandlesSplitPinterestListVariant() throws {
@@ -700,10 +741,10 @@ final class DaemonCoreTests: XCTestCase {
         ))
 
         XCTAssertEqual(plan.type, .multiStepPlan)
-        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent])
-        XCTAssertEqual(plan.actions[4].value, "https://www.pinterest.com/search/pins/?q=kitchen%20storage%20ideas")
-        XCTAssertEqual(plan.actions[8].value, "https://www.google.com/search?q=nearby%20grocery%20stores")
-        XCTAssertEqual(plan.actions.last?.value, "Pinterest results for kitchen storage ideas")
+        XCTAssertEqual(plan.actions.map(\.tool), [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .wait, .reobserve])
+        XCTAssertEqual(plan.actions[5].text, "https://www.pinterest.com/search/pins/?q=kitchen%20storage%20ideas")
+        XCTAssertEqual(plan.actions[11].text, "https://www.google.com/search?q=nearby%20grocery%20stores")
+        XCTAssertEqual(plan.actions.last?.tool, .reobserve)
     }
 
     func testChromeWorkspaceHandlesStressPunctuationAndReadbackVariants() throws {
@@ -730,15 +771,15 @@ final class DaemonCoreTests: XCTestCase {
             observation: observation
         ))
 
-        XCTAssertEqual(split.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL])
-        XCTAssertEqual(split.actions[8].value, "https://www.google.com/search?q=grocery%20stores%20near%20me")
-        XCTAssertEqual(readback.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL, .wait, .screenshot, .ocrQuery, .curateVisibleContent])
-        XCTAssertEqual(readback.actions[4].value, "https://www.pinterest.com/search/pins/?q=patio%20ideas")
-        XCTAssertEqual(readback.actions.last?.value, "Pinterest results for patio ideas")
+        XCTAssertEqual(split.actions.map(\.tool), [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey])
+        XCTAssertEqual(split.actions[11].text, "https://www.google.com/search?q=grocery%20stores%20near%20me")
+        XCTAssertEqual(readback.actions.map(\.tool), [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .wait, .reobserve])
+        XCTAssertEqual(readback.actions[5].text, "https://www.pinterest.com/search/pins/?q=patio%20ideas")
+        XCTAssertEqual(readback.actions.last?.tool, .reobserve)
     }
 
     func testCurateVisibleContentIsReadOnlyAndAllowedWithoutAppControl() throws {
-        let actions = [ComputerUseAction(tool: .curateVisibleContent, value: "visible results")]
+        let actions = [ComputerUseAction(tool: .reobserve, value: "visible results")]
         let risk = ProductionSafetyPolicy.risk(for: "curate what is visible", actions: actions)
         let plan = ComputerUsePlan(
             type: .actionPlan,
@@ -911,21 +952,18 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertFalse(ComputerUseLoopAnalyzer.executionCompletesUserIntent(response))
     }
 
-    func testLoopAnalyzerDoesNotTreatScreenQueryAsContextOnly() {
+    func testLoopAnalyzerTreatsScreenQueryAsContextOnly() {
         let plan = ComputerUsePlan(
             type: .actionPlan,
             spoken: "Reading the screen.",
-            actions: [
-                ComputerUseAction(tool: .screenshot),
-                ComputerUseAction(tool: .ocrQuery, value: "what app am I in")
-            ],
+            actions: [ComputerUseAction(tool: .reobserve)],
             risk: .readOnly,
             requiresApproval: false,
             supportTier: .assisted,
             reason: "Screen query"
         )
 
-        XCTAssertFalse(ComputerUseLoopAnalyzer.isContextOnly(plan))
+        XCTAssertTrue(ComputerUseLoopAnalyzer.isContextOnly(plan))
     }
 
     func testLoopResponseEncodesTypedContract() throws {
@@ -1000,7 +1038,7 @@ final class DaemonCoreTests: XCTestCase {
 
         XCTAssertTrue(response.ok)
         XCTAssertEqual(response.finalState, .succeeded)
-        XCTAssertEqual(response.turns.first?.plan.actions.map(\.tool), [.openApp, .newWindow, .wait, .tileWindow, .openURL, .newWindow, .wait, .tileWindow, .openURL])
+        XCTAssertEqual(response.turns.first?.plan.actions.map(\.tool), [.openApp, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey, .pressKeyCombo, .wait, .moveResizeWindow, .pressKeyCombo, .typeText, .pressKey])
         XCTAssertEqual(response.turns.first?.execution?.results.count, plan.actions.count)
     }
 
@@ -1091,11 +1129,11 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertEqual(report.verifiedActionCount, plan.actions.count)
     }
 
-    func testPlanSimulatorRejectsCurationBeforeOCR() {
+    func testPlanSimulatorAcceptsReobserveAsReadOnlyPerception() {
         let plan = ComputerUsePlan(
             type: .actionPlan,
             spoken: "Curating.",
-            actions: [ComputerUseAction(tool: .curateVisibleContent, value: "visible results")],
+            actions: [ComputerUseAction(tool: .reobserve, value: "visible results")],
             risk: .readOnly,
             requiresApproval: false,
             supportTier: .fullySupported,
@@ -1103,15 +1141,15 @@ final class DaemonCoreTests: XCTestCase {
         )
 
         let report = ComputerUsePlanSimulator.verify(plan)
-        XCTAssertFalse(report.ok)
-        XCTAssertTrue(report.failures.contains { $0.contains("before OCR") })
+        XCTAssertTrue(report.ok)
+        XCTAssertTrue(report.failures.isEmpty)
     }
 
-    func testPlanSimulatorRejectsOpenURLBeforeWindowExists() {
+    func testPlanSimulatorRejectsAddressBarFocusBeforeBrowserExists() {
         let plan = ComputerUsePlan(
             type: .actionPlan,
             spoken: "Opening URL.",
-            actions: [ComputerUseAction(tool: .openURL, value: "https://example.com")],
+            actions: [ComputerUseAction(tool: .pressKeyCombo, key: "command+l")],
             risk: .internet,
             requiresApproval: false,
             supportTier: .fullySupported,
@@ -1120,7 +1158,7 @@ final class DaemonCoreTests: XCTestCase {
 
         let report = ComputerUsePlanSimulator.verify(plan)
         XCTAssertFalse(report.ok)
-        XCTAssertTrue(report.failures.contains { $0.contains("before a browser window exists") })
+        XCTAssertTrue(report.failures.contains { $0.contains("no app") })
     }
 
     func testPlanSimulatorRejectsDestructivePlansWithoutApproval() {
@@ -1182,11 +1220,11 @@ final class DaemonCoreTests: XCTestCase {
         ))
 
         XCTAssertEqual(plan.type, .actionPlan)
-        XCTAssertEqual(plan.actions.first?.tool, .click)
+        XCTAssertEqual(plan.actions.first?.tool, .activateElement)
         XCTAssertEqual(plan.actions.first?.target, "New Chat")
         XCTAssertEqual(plan.supportTier, .assisted)
         XCTAssertEqual(plan.visualContract?.steps.count, 1)
-        XCTAssertEqual(plan.visualContract?.steps.first?.tool, .click)
+        XCTAssertEqual(plan.visualContract?.steps.first?.tool, .activateElement)
         XCTAssertTrue(plan.visualContract?.steps.first?.resolutionStrategies.contains(.accessibilityExactLabel) == true)
         XCTAssertTrue(plan.visualContract?.steps.first?.resolutionStrategies.contains(.screenOCR) == true)
         XCTAssertTrue(plan.visualContract?.steps.first?.recoveryStrategies.contains(.usePointerFallback) == true)
@@ -1211,7 +1249,7 @@ final class DaemonCoreTests: XCTestCase {
         ))
 
         XCTAssertEqual(plan.type, .actionPlan)
-        XCTAssertEqual(plan.actions.first?.tool, .click)
+        XCTAssertEqual(plan.actions.first?.tool, .activateElement)
         XCTAssertEqual(plan.actions.first?.target, "New Chat button")
         XCTAssertEqual(plan.supportTier, .assisted)
         XCTAssertEqual(plan.visualContract?.steps.first?.targetDescription, "New Chat button")
@@ -1235,7 +1273,7 @@ final class DaemonCoreTests: XCTestCase {
         ))
 
         let step = try XCTUnwrap(plan.visualContract?.steps.first)
-        XCTAssertEqual(step.tool, .click)
+        XCTAssertEqual(step.tool, .activateElement)
         XCTAssertFalse(step.resolutionStrategies.contains(.screenOCR))
         XCTAssertFalse(step.resolutionStrategies.contains(.screenshotVision))
         XCTAssertTrue(step.recoveryStrategies.contains(.requestScreenRecordingPermission))
@@ -1379,8 +1417,8 @@ final class DaemonCoreTests: XCTestCase {
 
         let plan = decomposition.computerUsePlan()
         XCTAssertEqual(plan.type, .multiStepPlan)
-        XCTAssertTrue(plan.visualContract?.steps.contains { $0.tool == .newWindow && $0.verificationSignals.contains(.windowCreated) } == true)
-        XCTAssertTrue(plan.visualContract?.steps.contains { $0.tool == .openURL && $0.verificationSignals.contains(.urlOrPageVisible) } == true)
+        XCTAssertTrue(plan.visualContract?.steps.contains { $0.tool == .pressKeyCombo && $0.verificationSignals.contains(.keyboardEventPosted) } == true)
+        XCTAssertTrue(plan.visualContract?.steps.contains { $0.tool == .moveResizeWindow && $0.verificationSignals.contains(.windowFrameChanged) } == true)
         XCTAssertTrue(ComputerUsePlanSimulator.verify(plan).ok)
     }
 

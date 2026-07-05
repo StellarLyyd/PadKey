@@ -34,29 +34,24 @@ public enum ComputerUsePlanType: String, Codable, Equatable {
 }
 
 public enum ComputerUseActionTool: String, Codable, CaseIterable, Equatable {
+    case focusElement
+    case setElementValue
+    case activateElement
+    case moveMouse
     case click
-    case focus
-    case setValue
-    case selectOption
-    case mouseMove
-    case mouseClick
     case doubleClick
     case rightClick
     case drag
-    case keyPress
-    case shortcut
-    case typeText
     case scroll
-    case newWindow
-    case openURL
-    case tileWindow
+    case typeText
+    case pressKey
+    case pressKeyCombo
     case openApp
     case switchApp
+    case quitApp
+    case moveResizeWindow
     case wait
     case reobserve
-    case screenshot
-    case ocrQuery
-    case curateVisibleContent
 }
 
 public enum ComputerUseRisk: String, Codable, CaseIterable, Comparable, Equatable {
@@ -179,6 +174,11 @@ public struct ObservationSnapshot: Codable, Equatable {
     public var focusedElementDescription: String?
     public var screenRecordingGranted: Bool
     public var ocrSummary: String?
+    public var windowList: [ComputerUseWindowObservation]
+    public var focusedWindowAXTree: [String]
+    public var screenshot: ComputerUseScreenshotObservation?
+    public var ocrText: [ComputerUseVisibleTextObservation]
+    public var clipboardText: String?
 
     public init(
         capturedAt: Date,
@@ -189,7 +189,12 @@ public struct ObservationSnapshot: Codable, Equatable {
         accessibilityElementCount: Int?,
         focusedElementDescription: String?,
         screenRecordingGranted: Bool,
-        ocrSummary: String?
+        ocrSummary: String?,
+        windowList: [ComputerUseWindowObservation] = [],
+        focusedWindowAXTree: [String] = [],
+        screenshot: ComputerUseScreenshotObservation? = nil,
+        ocrText: [ComputerUseVisibleTextObservation] = [],
+        clipboardText: String? = nil
     ) {
         self.capturedAt = capturedAt
         self.frontmostAppName = frontmostAppName
@@ -200,6 +205,49 @@ public struct ObservationSnapshot: Codable, Equatable {
         self.focusedElementDescription = focusedElementDescription
         self.screenRecordingGranted = screenRecordingGranted
         self.ocrSummary = ocrSummary
+        self.windowList = windowList
+        self.focusedWindowAXTree = focusedWindowAXTree
+        self.screenshot = screenshot
+        self.ocrText = ocrText
+        self.clipboardText = clipboardText
+    }
+}
+
+public struct ComputerUseWindowObservation: Codable, Equatable {
+    public var ownerName: String
+    public var title: String?
+    public var processIdentifier: Int32?
+    public var frame: PadKeyRect?
+    public var isOnScreen: Bool
+
+    public init(
+        ownerName: String,
+        title: String?,
+        processIdentifier: Int32?,
+        frame: PadKeyRect?,
+        isOnScreen: Bool
+    ) {
+        self.ownerName = ownerName
+        self.title = title
+        self.processIdentifier = processIdentifier
+        self.frame = frame
+        self.isOnScreen = isOnScreen
+    }
+}
+
+public struct ComputerUseScreenshotObservation: Codable, Equatable {
+    public var captured: Bool
+    public var width: Int
+    public var height: Int
+    public var byteEstimate: Int
+    public var displayName: String?
+
+    public init(captured: Bool, width: Int, height: Int, byteEstimate: Int, displayName: String? = nil) {
+        self.captured = captured
+        self.width = width
+        self.height = height
+        self.byteEstimate = byteEstimate
+        self.displayName = displayName
     }
 }
 
@@ -532,17 +580,24 @@ public struct ComputerUseActionResult: Codable, Equatable {
     public var state: ComputerUseExecutionState
     public var verified: Bool
     public var message: String
+    public var failureKind: ComputerUseFailureKind?
 
     public init(
         action: ComputerUseAction,
         state: ComputerUseExecutionState,
         verified: Bool,
-        message: String
+        message: String,
+        failureKind: ComputerUseFailureKind? = nil
     ) {
         self.action = action
         self.state = state
         self.verified = verified
         self.message = message
+        self.failureKind = failureKind ?? ComputerUseFailureKind.inferred(
+            state: state,
+            verified: verified,
+            message: message
+        )
     }
 }
 
@@ -639,18 +694,45 @@ public struct ComputerUseLoopResponse: Codable, Equatable {
 }
 
 public enum ComputerUseFailureKind: String, Codable, CaseIterable, Equatable {
-    case none
     case permissionMissing
-    case approvalRequired
-    case clarificationNeeded
-    case unsupportedApp
-    case ambiguousTarget
-    case missingVisibleTarget
-    case unsafeActionBlocked
+    case targetAmbiguous
+    case targetNotFound
+    case lowConfidence
     case verificationFailed
-    case plannerExhausted
-    case modelUnavailable
-    case unknown
+    case approvalRequired
+    case partiallyComplete
+    case unsupported
+
+    public static func inferred(
+        state: ComputerUseExecutionState,
+        verified: Bool,
+        message: String
+    ) -> ComputerUseFailureKind? {
+        guard state != .succeeded || !verified else { return nil }
+        let lower = message.lowercased()
+        if lower.contains("permission") || lower.contains("accessibility") || lower.contains("screen recording") {
+            return .permissionMissing
+        }
+        if lower.contains("approval is required") || lower.contains("hard approval") || lower.contains("destructive") || lower.contains("unsafe") {
+            return .approvalRequired
+        }
+        if lower.contains("unsupported") || lower.contains("not controllable") {
+            return .unsupported
+        }
+        if lower.contains("ambiguous") || lower.contains("clarif") || lower.contains("did you mean") {
+            return .targetAmbiguous
+        }
+        if lower.contains("visible") || lower.contains("hidden") || lower.contains("invisible") || lower.contains("could not find") || lower.contains("not found") {
+            return .targetNotFound
+        }
+        if lower.contains("low confidence") || lower.contains("model") || lower.contains("planner") || lower.contains("re-observed") {
+            return .lowConfidence
+        }
+        if lower.contains("partial") {
+            return .partiallyComplete
+        }
+        return .verificationFailed
+    }
 }
 
 public enum ComputerUseVisualResolutionStrategy: String, Codable, CaseIterable, Equatable {
@@ -792,7 +874,7 @@ public enum ComputerUseVisualActionContractBuilder {
         let screenAvailable = observation?.screenRecordingGranted ?? true
         let hasAccessibilityContext = observation?.accessibilityElementCount.map { $0 > 0 } ?? true
         switch action.tool {
-        case .click, .focus, .setValue, .selectOption:
+        case .focusElement, .setElementValue, .activateElement:
             let strategies = visibleTargetStrategies(
                 screenAvailable: screenAvailable,
                 hasAccessibilityContext: hasAccessibilityContext
@@ -805,9 +887,36 @@ public enum ComputerUseVisualActionContractBuilder {
                 fallbackAction: screenAvailable ? ComputerUseAction(tool: .reobserve) : nil,
                 verificationSignals: verificationSignals(for: action.tool),
                 recoveryStrategies: visibleTargetRecovery(screenAvailable: screenAvailable, hasAccessibilityContext: hasAccessibilityContext),
-                failureKind: .missingVisibleTarget
+                failureKind: .targetNotFound
             )
-        case .mouseMove, .mouseClick, .doubleClick, .rightClick:
+        case .click:
+            if action.target?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                let strategies = visibleTargetStrategies(
+                    screenAvailable: screenAvailable,
+                    hasAccessibilityContext: hasAccessibilityContext
+                )
+                return ComputerUseVisualActionStep(
+                    actionIndex: actionIndex,
+                    tool: action.tool,
+                    targetDescription: action.target ?? "visible control",
+                    resolutionStrategies: strategies,
+                    fallbackAction: screenAvailable ? ComputerUseAction(tool: .reobserve) : nil,
+                    verificationSignals: verificationSignals(for: action.tool),
+                    recoveryStrategies: visibleTargetRecovery(screenAvailable: screenAvailable, hasAccessibilityContext: hasAccessibilityContext),
+                    failureKind: .targetNotFound
+                )
+            }
+            return ComputerUseVisualActionStep(
+                actionIndex: actionIndex,
+                tool: action.tool,
+                targetDescription: coordinateDescription(action),
+                resolutionStrategies: screenAvailable ? [.normalizedCoordinate, .screenshotVision] : [.normalizedCoordinate],
+                fallbackAction: ComputerUseAction(tool: .reobserve),
+                verificationSignals: [.pointerEventPosted, .screenChanged],
+                recoveryStrategies: screenAvailable ? [.reobserve, .askClarification] : [.requestScreenRecordingPermission, .askClarification],
+                failureKind: .verificationFailed
+            )
+        case .moveMouse, .doubleClick, .rightClick:
             return ComputerUseVisualActionStep(
                 actionIndex: actionIndex,
                 tool: action.tool,
@@ -851,7 +960,7 @@ public enum ComputerUseVisualActionContractBuilder {
                 recoveryStrategies: screenAvailable ? [.reobserve, .askClarification] : [.requestScreenRecordingPermission, .askClarification],
                 failureKind: .verificationFailed
             )
-        case .shortcut, .keyPress:
+        case .pressKeyCombo, .pressKey:
             return ComputerUseVisualActionStep(
                 actionIndex: actionIndex,
                 tool: action.tool,
@@ -862,29 +971,7 @@ public enum ComputerUseVisualActionContractBuilder {
                 recoveryStrategies: [.reobserve, .askClarification],
                 failureKind: .verificationFailed
             )
-        case .newWindow:
-            return ComputerUseVisualActionStep(
-                actionIndex: actionIndex,
-                tool: action.tool,
-                targetDescription: action.value ?? "frontmost app window",
-                resolutionStrategies: [.frontmostWindow, .keyboardShortcut],
-                fallbackAction: ComputerUseAction(tool: .reobserve),
-                verificationSignals: [.windowCreated],
-                recoveryStrategies: [.reobserve, .retryAccessibility],
-                failureKind: .verificationFailed
-            )
-        case .openURL:
-            return ComputerUseVisualActionStep(
-                actionIndex: actionIndex,
-                tool: action.tool,
-                targetDescription: action.value ?? "browser destination",
-                resolutionStrategies: [.frontmostWindow, .keyboardShortcut],
-                fallbackAction: ComputerUseAction(tool: .reobserve),
-                verificationSignals: [.urlOrPageVisible, .visibleTextChanged],
-                recoveryStrategies: [.reobserve, .useKeyboardFallback, .askClarification],
-                failureKind: .verificationFailed
-            )
-        case .tileWindow:
+        case .moveResizeWindow:
             return ComputerUseVisualActionStep(
                 actionIndex: actionIndex,
                 tool: action.tool,
@@ -895,18 +982,7 @@ public enum ComputerUseVisualActionContractBuilder {
                 recoveryStrategies: [.reobserve, .retryAccessibility],
                 failureKind: .verificationFailed
             )
-        case .screenshot, .ocrQuery, .curateVisibleContent:
-            return ComputerUseVisualActionStep(
-                actionIndex: actionIndex,
-                tool: action.tool,
-                targetDescription: action.value ?? action.target ?? "visible screen content",
-                resolutionStrategies: screenAvailable ? [.screenshotVision, .screenOCR] : [],
-                fallbackAction: screenAvailable ? nil : ComputerUseAction(tool: .reobserve),
-                verificationSignals: action.tool == .screenshot ? [.screenChanged] : [.ocrContainsTarget],
-                recoveryStrategies: screenAvailable ? [.reobserve] : [.requestScreenRecordingPermission, .askClarification],
-                failureKind: screenAvailable ? .verificationFailed : .permissionMissing
-            )
-        case .openApp, .switchApp, .wait, .reobserve:
+        case .openApp, .switchApp, .quitApp, .wait, .reobserve:
             return nil
         }
     }
@@ -949,9 +1025,9 @@ public enum ComputerUseVisualActionContractBuilder {
 
     private static func verificationSignals(for tool: ComputerUseActionTool) -> [ComputerUseVisualVerificationSignal] {
         switch tool {
-        case .focus:
+        case .focusElement:
             return [.focusedElementChanged]
-        case .setValue, .selectOption:
+        case .setElementValue, .activateElement:
             return [.accessibilityActionSucceeded, .visibleTextChanged]
         default:
             return [.accessibilityActionSucceeded, .screenChanged]
@@ -1098,17 +1174,14 @@ public enum ComputerUseLoopAuditor {
         let evidence = response.turns.flatMap(evidenceForTurn)
         let detectedFailures = response.turns.flatMap(failuresForTurn)
         let finalFailure = failureKind(for: response.finalState, message: response.message)
-        let failures = orderedUnique(
-            (detectedFailures + [finalFailure])
-                .filter { $0 != .none }
-        )
+        let failures = orderedUnique(detectedFailures + [finalFailure].compactMap { $0 })
         let supportTier = response.turns.last?.observation.supportTier
         return ComputerUseCompletionReport(
             instruction: response.instruction,
             ok: response.ok,
             finalState: response.finalState,
             supportTier: supportTier,
-            failureKinds: response.ok ? [] : (failures.isEmpty ? [.unknown] : failures),
+            failureKinds: response.ok ? [] : (failures.isEmpty ? [.verificationFailed] : failures),
             evidence: evidence.isEmpty ? fallbackEvidence(response) : evidence,
             nextStep: nextStep(for: response, failures: failures)
         )
@@ -1125,7 +1198,7 @@ public enum ComputerUseLoopAuditor {
                     expected: expectedDescription(for: result.action),
                     observed: result.message,
                     verified: result.verified && result.state == .succeeded,
-                    failureKind: result.verified && result.state == .succeeded ? nil : failureKind(for: result)
+                    failureKind: failureKind(for: result)
                 )
             }
         }
@@ -1161,14 +1234,12 @@ public enum ComputerUseLoopAuditor {
 
     private static func failuresForTurn(_ turn: ComputerUseLoopTurn) -> [ComputerUseFailureKind] {
         var failures: [ComputerUseFailureKind] = []
-        let turnFailure = failureKind(for: turn.state, message: turn.message)
-        if turnFailure != .none {
+        if let turnFailure = failureKind(for: turn.state, message: turn.message) {
             failures.append(turnFailure)
         }
         if let execution = turn.execution {
             failures.append(contentsOf: execution.results.compactMap { result in
-                let kind = failureKind(for: result)
-                return kind == .none ? nil : kind
+                failureKind(for: result)
             })
         }
         return failures
@@ -1176,36 +1247,31 @@ public enum ComputerUseLoopAuditor {
 
     private static func expectedDescription(for action: ComputerUseAction) -> String {
         switch action.tool {
-        case .click, .focus, .setValue, .selectOption:
+        case .focusElement, .setElementValue, .activateElement:
             return "\(action.tool.rawValue) visible target '\(action.target ?? "unknown")'"
-        case .mouseMove, .mouseClick, .doubleClick, .rightClick:
+        case .click:
+            if let target = action.target?.trimmingCharacters(in: .whitespacesAndNewlines), !target.isEmpty {
+                return "click visible target '\(target)'"
+            }
+            return "click at \(coordinateDescription(x: action.x, y: action.y))"
+        case .moveMouse, .doubleClick, .rightClick:
             return "\(action.tool.rawValue) at \(coordinateDescription(x: action.x, y: action.y))"
         case .drag:
             return "drag from \(coordinateDescription(x: action.x, y: action.y)) to \(coordinateDescription(x: action.endX, y: action.endY))"
         case .typeText:
             return "type requested text"
-        case .keyPress, .shortcut:
+        case .pressKey, .pressKeyCombo:
             return "send key '\(action.key ?? "unknown")'"
         case .scroll:
             return "scroll \(action.direction ?? "requested direction")"
-        case .openApp, .switchApp:
+        case .openApp, .switchApp, .quitApp:
             return "\(action.tool.rawValue) '\(action.value ?? "unknown app")'"
-        case .newWindow:
-            return "create a new window"
-        case .openURL:
-            return "open URL '\(action.value ?? "unknown URL")'"
-        case .tileWindow:
+        case .moveResizeWindow:
             return "place window at '\(action.value ?? "requested placement")'"
         case .wait:
             return "wait for UI to settle"
         case .reobserve:
             return "refresh screen observation"
-        case .screenshot:
-            return "capture the screen"
-        case .ocrQuery:
-            return "read visible text"
-        case .curateVisibleContent:
-            return "curate visible content"
         }
     }
 
@@ -1214,23 +1280,23 @@ public enum ComputerUseLoopAuditor {
         return "x=\(x) y=\(y)"
     }
 
-    private static func failureKind(for result: ComputerUseActionResult) -> ComputerUseFailureKind {
-        guard result.state != .succeeded || !result.verified else { return .none }
-        return failureKind(forMessage: result.message)
+    private static func failureKind(for result: ComputerUseActionResult) -> ComputerUseFailureKind? {
+        guard result.state != .succeeded || !result.verified else { return nil }
+        return result.failureKind ?? failureKind(forMessage: result.message)
     }
 
-    private static func failureKind(for state: ComputerUseLoopState, message: String) -> ComputerUseFailureKind {
+    private static func failureKind(for state: ComputerUseLoopState, message: String) -> ComputerUseFailureKind? {
         switch state {
         case .answered, .succeeded:
-            return .none
+            return nil
         case .approvalRequired:
             return .approvalRequired
         case .clarificationNeeded:
-            return .clarificationNeeded
+            return .targetAmbiguous
         case .unsupported:
-            return .unsupportedApp
+            return .unsupported
         case .maxIterationsReached, .needsReplan:
-            return .plannerExhausted
+            return .lowConfidence
         case .failed:
             return failureKind(forMessage: message)
         }
@@ -1245,24 +1311,24 @@ public enum ComputerUseLoopAuditor {
             return .approvalRequired
         }
         if lower.contains("unsupported") || lower.contains("not controllable") {
-            return .unsupportedApp
+            return .unsupported
         }
         if lower.contains("ambiguous") || lower.contains("clarif") || lower.contains("did you mean") {
-            return .ambiguousTarget
+            return .targetAmbiguous
         }
         if lower.contains("visible") || lower.contains("hidden") || lower.contains("invisible") || lower.contains("could not find") {
-            return .missingVisibleTarget
+            return .targetNotFound
         }
         if lower.contains("unsafe") || lower.contains("hard approval") || lower.contains("destructive") || lower.contains("validation failed") {
-            return .unsafeActionBlocked
+            return .approvalRequired
         }
         if lower.contains("model") || lower.contains("planner") {
-            return .modelUnavailable
+            return .lowConfidence
         }
         if lower.contains("verify") || lower.contains("failed") || lower.contains("did not complete") {
             return .verificationFailed
         }
-        return .unknown
+        return .verificationFailed
     }
 
     private static func nextStep(
@@ -1272,28 +1338,24 @@ public enum ComputerUseLoopAuditor {
         if response.ok {
             return "No recovery needed; the loop produced verified completion or an answer."
         }
-        let primary = failures.first ?? failureKind(for: response.finalState, message: response.message)
+        let primary = failures.first ?? failureKind(for: response.finalState, message: response.message) ?? .verificationFailed
         switch primary {
         case .permissionMissing:
             return "Open PadKey permissions and grant the missing macOS permission, then retry the same instruction."
         case .approvalRequired:
             return "Ask the user for explicit approval before continuing this action."
-        case .clarificationNeeded, .ambiguousTarget:
+        case .targetAmbiguous:
             return "Ask a short clarification with concrete visible choices."
-        case .unsupportedApp:
+        case .unsupported:
             return "Switch to read-only guidance or mark this app workflow as unsupported until a support path exists."
-        case .missingVisibleTarget:
+        case .targetNotFound:
             return "Re-observe the screen, use OCR/AX to find a visible target, or ask the user to identify the target."
-        case .unsafeActionBlocked:
-            return "Do not continue automatically; require hard confirmation or a safer plan."
         case .verificationFailed:
             return "Re-observe and retry through an alternate action path, then verify again."
-        case .plannerExhausted, .modelUnavailable:
+        case .lowConfidence:
             return "Escalate from deterministic fallback to the local visual planner, or ask the user for the missing screen context."
-        case .none:
-            return "No recovery needed."
-        case .unknown:
-            return "Record the trace and surface the exact failure message to the user."
+        case .partiallyComplete:
+            return "Keep the completed steps, re-observe, and continue only from the first unverified step."
         }
     }
 
@@ -1567,10 +1629,11 @@ public enum ComputerUsePlanValidationError: LocalizedError, Equatable {
 public enum ProductionSafetyPolicy {
     public static let hardConfirmTerms = [
         "send", "submit", "call", "purchase", "buy", "pay", "payment",
-        "delete", "remove", "erase", "trash", "overwrite", "email",
-        "message", "upload", "share", "post", "publish", "install",
+        "delete", "remove", "erase", "trash", "overwrite",
+        "upload", "share", "post", "publish", "install",
         "terminal", "shell", "run command", "password", "api key", "secret",
-        "bank", "credit card", "medical", "patient"
+        "credential", "credentials", "bank", "credit card", "medical", "patient",
+        "system settings", "security settings", "privacy settings"
     ]
 
     public static func risk(for instruction: String, actions: [ComputerUseAction]) -> ComputerUseRisk {
@@ -1587,17 +1650,24 @@ public enum ProductionSafetyPolicy {
         if hardConfirmTerms.contains(where: { combined.contains($0) }) {
             return .destructive
         }
-        if actions.contains(where: { $0.tool == .openURL }) {
+        if looksLikeBrowserNavigation(instruction, actions: actions) {
             return .internet
         }
-        if actions.contains(where: { [.setValue, .selectOption, .typeText].contains($0.tool) }) {
+        if actions.contains(where: { [.setElementValue, .typeText].contains($0.tool) }) {
             return .externalWrite
         }
-        let readOnlyInspectionTools: Set<ComputerUseActionTool> = [.wait, .reobserve, .screenshot, .ocrQuery, .curateVisibleContent]
+        let readOnlyInspectionTools: Set<ComputerUseActionTool> = [.wait, .reobserve]
         if !actions.isEmpty && actions.allSatisfy({ readOnlyInspectionTools.contains($0.tool) }) {
             return .readOnly
         }
         return actions.isEmpty ? .readOnly : .reversible
+    }
+
+    public static func requiresHardConfirmation(instruction: String, actions: [ComputerUseAction]) -> Bool {
+        let combined = ([instruction] + actions.flatMap { [$0.target, $0.text, $0.value, $0.key, $0.direction].compactMap { $0 } })
+            .joined(separator: " ")
+            .lowercased()
+        return hardConfirmTerms.contains { combined.contains($0) }
     }
 
     public static func requiresApproval(
@@ -1621,7 +1691,7 @@ public enum ProductionSafetyPolicy {
     public static func validate(_ plan: ComputerUsePlan) throws {
         guard plan.actions.count <= 16 else { throw ComputerUsePlanValidationError.tooManyActions }
         if plan.type == .actionPlan || plan.type == .multiStepPlan {
-            let allowedWithoutAppControl: Set<ComputerUseActionTool> = [.openApp, .switchApp, .wait, .reobserve, .screenshot, .ocrQuery, .curateVisibleContent]
+            let allowedWithoutAppControl: Set<ComputerUseActionTool> = [.openApp, .switchApp, .quitApp, .wait, .reobserve]
             let onlyGlobalOrReadOnlyActions = plan.actions.allSatisfy { allowedWithoutAppControl.contains($0.tool) }
             guard plan.supportTier.allowsExecution || onlyGlobalOrReadOnlyActions else {
                 throw ComputerUsePlanValidationError.unsupportedAppTier
@@ -1629,11 +1699,18 @@ public enum ProductionSafetyPolicy {
         }
         for action in plan.actions {
             switch action.tool {
-            case .click, .focus, .setValue, .selectOption:
+            case .focusElement, .setElementValue, .activateElement:
                 if action.target?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                     throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
                 }
-            case .mouseMove, .mouseClick, .doubleClick, .rightClick:
+            case .click:
+                if action.target?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                    break
+                }
+                if !hasPoint(action.x, action.y) {
+                    throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
+                }
+            case .moveMouse, .doubleClick, .rightClick:
                 if !hasPoint(action.x, action.y) {
                     throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
                 }
@@ -1645,7 +1722,7 @@ public enum ProductionSafetyPolicy {
                 if action.text?.isEmpty != false {
                     throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
                 }
-            case .keyPress, .shortcut:
+            case .pressKey, .pressKeyCombo:
                 if action.key?.isEmpty != false {
                     throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
                 }
@@ -1653,20 +1730,28 @@ public enum ProductionSafetyPolicy {
                 if action.direction?.isEmpty != false {
                     throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
                 }
-            case .openURL, .tileWindow:
+            case .moveResizeWindow:
                 if action.value?.isEmpty != false {
                     throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
                 }
-            case .newWindow:
-                break
-            case .openApp, .switchApp:
+            case .openApp, .switchApp, .quitApp:
                 if action.value?.isEmpty != false {
                     throw ComputerUsePlanValidationError.missingRequiredArgument(action.tool.rawValue)
                 }
-            case .wait, .reobserve, .screenshot, .ocrQuery, .curateVisibleContent:
+            case .wait, .reobserve:
                 break
             }
         }
+    }
+
+    private static func looksLikeBrowserNavigation(_ instruction: String, actions: [ComputerUseAction]) -> Bool {
+        let combined = ([instruction] + actions.flatMap { [$0.text, $0.value].compactMap { $0 } })
+            .joined(separator: " ")
+            .lowercased()
+        return combined.contains("http://")
+            || combined.contains("https://")
+            || combined.contains("google.com/search")
+            || combined.range(of: #"\b[a-z0-9-]+\.(com|org|net|edu|io|dev|app|co)\b"#, options: .regularExpression) != nil
     }
 
     private static func hasPoint(_ x: Double?, _ y: Double?) -> Bool {
@@ -1709,32 +1794,22 @@ public enum ComputerUsePlanSimulator {
         var frontmostApp: String?
         var activeWindow: Int?
         var windowPlacements: [Int: String] = [:]
-        var screenshotReady = false
-        var ocrReady = false
+        var addressBarFocused = false
 
         for (index, action) in plan.actions.enumerated() {
             let label = "action \(index + 1) \(action.tool.rawValue)"
             switch action.tool {
             case .openApp, .switchApp:
                 frontmostApp = action.value?.lowercased()
+                activeWindow = 1
+                addressBarFocused = false
+            case .quitApp:
+                frontmostApp = nil
                 activeWindow = nil
-                screenshotReady = false
-                ocrReady = false
-            case .newWindow:
-                if let app = action.value?.lowercased(), !app.isEmpty {
-                    frontmostApp = app
-                }
-                guard frontmostApp != nil else {
-                    failures.append("\(label) has no active app to create a window in.")
-                    continue
-                }
-                let nextWindow = (windowPlacements.keys.max() ?? 0) + 1
-                activeWindow = nextWindow
-                screenshotReady = false
-                ocrReady = false
-            case .tileWindow:
+                addressBarFocused = false
+            case .moveResizeWindow:
                 guard let activeWindow else {
-                    failures.append("\(label) tries to tile before a window exists.")
+                    failures.append("\(label) tries to move or resize before a window exists.")
                     continue
                 }
                 guard ["lefthalf", "righthalf", "full"].contains(normalized(action.value)) else {
@@ -1742,42 +1817,38 @@ public enum ComputerUsePlanSimulator {
                     continue
                 }
                 windowPlacements[activeWindow] = normalized(action.value)
-            case .openURL:
-                guard let activeWindow else {
-                    failures.append("\(label) tries to open a URL before a browser window exists.")
-                    continue
+            case .pressKeyCombo:
+                switch normalized(action.key) {
+                case "commandn":
+                    guard frontmostApp != nil else {
+                        failures.append("\(label) tries to create a window before an app is active.")
+                        continue
+                    }
+                    let nextWindow = (windowPlacements.keys.max() ?? 0) + 1
+                    activeWindow = nextWindow
+                    addressBarFocused = false
+                case "commandl":
+                    let app = frontmostApp ?? ""
+                    if !(app.contains("chrome") || app.contains("safari")) {
+                        failures.append("\(label) focuses a browser address field while \(frontmostApp ?? "no app") is active.")
+                    }
+                    addressBarFocused = true
+                default:
+                    break
                 }
-                let app = frontmostApp ?? ""
-                if !(app.contains("chrome") || app.contains("safari")) {
-                    failures.append("\(label) tries to open a URL while \(frontmostApp ?? "no app") is active.")
-                }
-                if windowPlacements[activeWindow] == nil {
-                    failures.append("\(label) opens a URL before the active window is placed.")
-                }
-                screenshotReady = false
-                ocrReady = false
-            case .screenshot:
-                screenshotReady = true
-                ocrReady = false
-            case .ocrQuery:
-                if !screenshotReady {
-                    failures.append("\(label) runs OCR before a screenshot action.")
-                }
-                ocrReady = true
-            case .curateVisibleContent:
-                if !ocrReady {
-                    failures.append("\(label) curates visible content before OCR is available.")
-                }
-            case .shortcut:
-                if normalized(action.key) == "commandn", let app = frontmostApp, !app.contains("notes") {
-                    failures.append("\(label) creates a new document while \(app) is active instead of Notes.")
-                }
-            case .click, .focus, .setValue, .selectOption:
+            case .focusElement, .setElementValue, .activateElement:
                 let target = action.target?.lowercased() ?? ""
                 if target.contains("invisible") || target.contains("hidden") {
                     failures.append("\(label) targets content described as not visible instead of re-observing.")
                 }
-            case .mouseMove, .mouseClick, .doubleClick, .rightClick:
+            case .click:
+                if action.target?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                    break
+                }
+                if !hasSimulatedPoint(action.x, action.y) {
+                    failures.append("\(label) is missing a valid target or screen coordinate.")
+                }
+            case .moveMouse, .doubleClick, .rightClick:
                 if !hasSimulatedPoint(action.x, action.y) {
                     failures.append("\(label) is missing a valid screen coordinate.")
                 }
@@ -1785,7 +1856,15 @@ public enum ComputerUsePlanSimulator {
                 if !hasSimulatedPoint(action.x, action.y) || !hasSimulatedPoint(action.endX, action.endY) {
                     failures.append("\(label) is missing valid start or end screen coordinates.")
                 }
-            case .typeText, .keyPress, .scroll, .wait, .reobserve:
+            case .typeText:
+                if action.text.map({ $0.contains("://") || $0.contains("google.com/search") }) == true && !addressBarFocused {
+                    failures.append("\(label) types a URL/search destination before focusing the browser address field.")
+                }
+            case .pressKey:
+                if normalized(action.key) == "return" {
+                    addressBarFocused = false
+                }
+            case .scroll, .wait, .reobserve:
                 break
             }
         }
@@ -1864,6 +1943,20 @@ public enum AppSupportMatrix {
 }
 
 public enum DeterministicPlanningGateway {
+    private struct BrowserNavigationRequest {
+        var browser: String
+        var browserDisplayName: String
+        var destination: String
+        var label: String
+        var isSearch: Bool
+    }
+
+    private struct AppVisibleControlRequest {
+        var appName: String
+        var target: String
+        var activates: Bool
+    }
+
     public static func plan(_ request: ComputerUsePlanRequest) throws -> ComputerUsePlan {
         let instruction = request.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instruction.isEmpty else { throw ComputerUsePlanValidationError.emptyInstruction }
@@ -1904,11 +1997,37 @@ public enum DeterministicPlanningGateway {
             actions = [
                 ComputerUseAction(tool: .openApp, value: "terminal"),
                 ComputerUseAction(tool: .typeText, text: shellCommand),
-                ComputerUseAction(tool: .keyPress, key: "return")
+                ComputerUseAction(tool: .pressKey, key: "return")
             ]
             type = .multiStepPlan
             spoken = "I can open Terminal and run \(shellCommand) after approval."
             reason = "Hard-confirmed terminal command plan"
+        } else if let appControl = appVisibleControlRequest(for: command) {
+            actions = [
+                ComputerUseAction(tool: .openApp, value: appControl.appName),
+                ComputerUseAction(tool: .wait),
+                ComputerUseAction(
+                    tool: appControl.activates ? .activateElement : .focusElement,
+                    target: appControl.target
+                )
+            ]
+            type = .multiStepPlan
+            spoken = appControl.activates
+                ? "Opening \(appControl.appName) and activating \(appControl.target)."
+                : "Opening \(appControl.appName) and focusing \(appControl.target)."
+            reason = "General app plus visible-control primitive plan"
+        } else if let browserRequest = browserNavigationRequest(for: lowerCommand) {
+            tier = .fullySupported
+            actions = browserPrimitiveActions(
+                browser: browserRequest.browser,
+                destination: browserRequest.destination,
+                newWindow: lowerCommand.contains("new window")
+            )
+            type = .multiStepPlan
+            spoken = browserRequest.isSearch
+                ? "Searching in \(browserRequest.browserDisplayName)."
+                : "Opening \(browserRequest.label) in \(browserRequest.browserDisplayName)."
+            reason = "Browser navigation decomposed into primitive keyboard actions"
         } else if isAppOpenOrSwitchCommand(lowerCommand) {
             let appName = command
                 .replacingOccurrences(of: #"^(open up|bring up|switch to|open|launch)\s+(the\s+)?(app\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
@@ -1927,47 +2046,42 @@ public enum DeterministicPlanningGateway {
             || lowerCommand.contains("add a note") {
             actions = [
                 ComputerUseAction(tool: .openApp, value: "notes"),
-                ComputerUseAction(tool: .shortcut, key: "command+n")
+                ComputerUseAction(tool: .pressKeyCombo, key: "command+n")
             ]
             type = .multiStepPlan
             spoken = "Opening Notes and creating a new note."
             reason = "Natural note creation plan over the shared execution loop"
         } else if lowerCommand.contains("new chat") && !isExplicitPressCommand(lowerCommand) {
-            actions = [ComputerUseAction(tool: .click, target: "New Chat")]
+            actions = [ComputerUseAction(tool: .activateElement, target: "New Chat")]
             type = .actionPlan
             spoken = "Looking for the New Chat control."
             reason = "Visible-control plan for chat-style apps"
         } else if isSwitchTabCommand(lowerCommand) {
-            actions = [ComputerUseAction(tool: .shortcut, key: "control+tab")]
+            actions = [ComputerUseAction(tool: .pressKeyCombo, key: "control+tab")]
             type = .actionPlan
             spoken = "Switching tabs."
             reason = "Deterministic tab switch plan"
         } else if isSummarizeVisiblePageCommand(lowerCommand) {
-            actions = [
-                ComputerUseAction(tool: .screenshot),
-                ComputerUseAction(tool: .ocrQuery, value: "current page"),
-                ComputerUseAction(tool: .curateVisibleContent, value: "current page summary")
-            ]
+            actions = [ComputerUseAction(tool: .reobserve)]
             type = .multiStepPlan
             spoken = "Reading and summarizing the visible page."
-            reason = "Read-only visible page summary"
+            reason = "Read-only page summary starts from perception, not an action primitive"
         } else if isFindAndSelectVisibleOptionCommand(lowerCommand) {
             actions = [
-                ComputerUseAction(tool: .screenshot),
-                ComputerUseAction(tool: .ocrQuery, value: "second option"),
-                ComputerUseAction(tool: .click, target: "second option")
+                ComputerUseAction(tool: .reobserve),
+                ComputerUseAction(tool: .activateElement, target: "second option")
             ]
             type = .multiStepPlan
             spoken = "Finding and selecting the second visible option."
             reason = "Visible option selection plan"
         } else if isSelectVisibleTabCommand(lowerCommand) {
             let target = visibleTabTarget(from: command)
-            actions = [ComputerUseAction(tool: .click, target: target)]
+            actions = [ComputerUseAction(tool: .activateElement, target: target)]
             type = .actionPlan
             spoken = "Selecting \(target)."
             reason = "Visible tab selection plan"
         } else if lowerCommand.contains("what") && (lowerCommand.contains("screen") || lowerCommand.contains("see") || lowerCommand.contains("app")) {
-            actions = [ComputerUseAction(tool: .screenshot), ComputerUseAction(tool: .ocrQuery)]
+            actions = [ComputerUseAction(tool: .reobserve)]
             type = .actionPlan
             spoken = "I will inspect the current screen."
             reason = "Read-only screen query"
@@ -1978,7 +2092,7 @@ public enum DeterministicPlanningGateway {
             reason = "Visible target is described as hidden or unverifiable"
         } else if isExplicitPressCommand(lowerCommand) {
             let target = command.replacingOccurrences(of: #"^(click|press|tap|hit)\s+(the\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
-            actions = [ComputerUseAction(tool: .click, target: target)]
+            actions = [ComputerUseAction(tool: .activateElement, target: target)]
             type = .actionPlan
             spoken = "Pressing \(target)."
             reason = "Deterministic click plan"
@@ -2007,7 +2121,10 @@ public enum DeterministicPlanningGateway {
         }
 
         let risk = ProductionSafetyPolicy.risk(for: instruction, actions: actions)
-        let requiresApproval = ProductionSafetyPolicy.requiresApproval(
+        let requiresApproval = ProductionSafetyPolicy.requiresHardConfirmation(
+            instruction: instruction,
+            actions: actions
+        ) || ProductionSafetyPolicy.requiresApproval(
             mode: request.accessMode,
             risk: risk,
             supportTier: tier
@@ -2067,6 +2184,109 @@ public enum DeterministicPlanningGateway {
             || lower.hasPrefix("launch ")
             || lower.hasPrefix("bring up ")
             || lower.hasPrefix("switch to ")
+    }
+
+    private static func browserNavigationRequest(for lower: String) -> BrowserNavigationRequest? {
+        if lower.contains("search field") || lower.contains("search bar") || lower.contains("search box") {
+            let explicitWebIntent = lower.contains("search for")
+                || lower.contains("search the web")
+                || lower.contains("google for")
+                || lower.contains("look up")
+                || lower.contains("lookup")
+                || lower.contains("go to")
+                || lower.contains("navigate to")
+                || explicitWebDestination(in: lower) != nil
+            if !explicitWebIntent {
+                return nil
+            }
+        }
+        let browser: (value: String, displayName: String)
+        if lower.contains("chrome") {
+            browser = ("chrome", "Google Chrome")
+        } else if lower.contains("safari") {
+            browser = ("safari", "Safari")
+        } else if lower.contains("browser")
+            || lower.contains("search")
+            || lower.contains("look up")
+            || lower.contains("lookup")
+            || lower.contains("go to")
+            || lower.contains("navigate to")
+            || explicitWebDestination(in: lower) != nil {
+            browser = ("safari", "Safari")
+        } else {
+            return nil
+        }
+
+        if let url = explicitWebDestination(in: lower) {
+            return BrowserNavigationRequest(
+                browser: browser.value,
+                browserDisplayName: browser.displayName,
+                destination: url,
+                label: url,
+                isSearch: false
+            )
+        }
+
+        guard lower.contains("search")
+            || lower.contains("look up")
+            || lower.contains("lookup")
+            || lower.contains("google")
+        else {
+            return nil
+        }
+        let query = extractedSearchQuery(from: lower)
+            ?? cleanedSearchQuery(lower)
+            ?? lower
+        let destination = "https://www.google.com/search?q=\(percentEncoded(query))"
+        return BrowserNavigationRequest(
+            browser: browser.value,
+            browserDisplayName: browser.displayName,
+            destination: destination,
+            label: "Google results for \(query)",
+            isSearch: true
+        )
+    }
+
+    private static func appVisibleControlRequest(for command: String) -> AppVisibleControlRequest? {
+        let pattern = #"^(?:open|launch|switch to|bring up)\s+(?:the\s+)?(?:app\s+)?(.+?)\s+(?:and|then)\s+(focus|click|press|tap|activate|open)\s+(?:the\s+)?(.+)$"#
+        guard let captures = captures(command, pattern, count: 3) else { return nil }
+        let appName = captures[0]
+            .replacingOccurrences(of: #"\s+app$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let verb = captures[1].lowercased()
+        let target = captures[2]
+            .replacingOccurrences(of: #"\s+in\s+(?:this|that|the)\s+app$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !appName.isEmpty, !target.isEmpty else { return nil }
+        return AppVisibleControlRequest(
+            appName: appName,
+            target: target,
+            activates: ["click", "press", "tap", "activate", "open"].contains(verb)
+        )
+    }
+
+    private static func browserPrimitiveActions(
+        browser: String,
+        destination: String,
+        newWindow: Bool = false
+    ) -> [ComputerUseAction] {
+        var actions = [ComputerUseAction(tool: .openApp, value: browser)]
+        if newWindow {
+            actions.append(contentsOf: [
+                ComputerUseAction(tool: .pressKeyCombo, key: "command+n"),
+                ComputerUseAction(tool: .wait)
+            ])
+        }
+        actions.append(contentsOf: primitiveNavigateActions(destination: destination))
+        return actions
+    }
+
+    private static func primitiveNavigateActions(destination: String) -> [ComputerUseAction] {
+        [
+            ComputerUseAction(tool: .pressKeyCombo, key: "command+l"),
+            ComputerUseAction(tool: .typeText, text: destination),
+            ComputerUseAction(tool: .pressKey, key: "return")
+        ]
     }
 
     private static func isSwitchTabCommand(_ lower: String) -> Bool {
@@ -2191,25 +2411,22 @@ public enum DeterministicPlanningGateway {
 
         var actions = [
             ComputerUseAction(tool: .openApp, value: "chrome"),
-            ComputerUseAction(tool: .newWindow, value: "chrome"),
+            ComputerUseAction(tool: .pressKeyCombo, key: "command+n"),
             ComputerUseAction(tool: .wait),
-            ComputerUseAction(tool: .tileWindow, value: "leftHalf"),
-            ComputerUseAction(tool: .openURL, value: leftURL),
-            ComputerUseAction(tool: .newWindow, value: "chrome"),
-            ComputerUseAction(tool: .wait),
-            ComputerUseAction(tool: .tileWindow, value: "rightHalf"),
-            ComputerUseAction(tool: .openURL, value: rightURL)
+            ComputerUseAction(tool: .moveResizeWindow, value: "leftHalf"),
         ]
+        actions.append(contentsOf: primitiveNavigateActions(destination: leftURL))
+        actions.append(contentsOf: [
+            ComputerUseAction(tool: .pressKeyCombo, key: "command+n"),
+            ComputerUseAction(tool: .wait),
+            ComputerUseAction(tool: .moveResizeWindow, value: "rightHalf"),
+        ])
+        actions.append(contentsOf: primitiveNavigateActions(destination: rightURL))
 
         if wantsVisibleCuration(lower) {
-            let context = lower.contains("pinterest")
-                ? "Pinterest results for \(pinterestSearchQuery(in: lower) ?? "visible results")"
-                : "visible results"
             actions.append(contentsOf: [
                 ComputerUseAction(tool: .wait),
-                ComputerUseAction(tool: .screenshot),
-                ComputerUseAction(tool: .ocrQuery, value: context),
-                ComputerUseAction(tool: .curateVisibleContent, value: context)
+                ComputerUseAction(tool: .reobserve)
             ])
         }
 
@@ -2270,6 +2487,19 @@ public enum DeterministicPlanningGateway {
             .first
     }
 
+    private static func explicitWebDestination(in lower: String) -> String? {
+        if let raw = firstCapture(pattern: #"\b(https?://[^\s,.;]+)"#, in: lower) {
+            return raw
+        }
+        guard let domain = firstCapture(
+            pattern: #"\b([a-z0-9-]+\.(?:com|org|net|edu|io|dev|app|co))(?:\b|/)"#,
+            in: lower
+        ) else {
+            return nil
+        }
+        return "https://\(domain)"
+    }
+
     private static func extractedSearchQuery(after marker: String, in lower: String) -> String? {
         guard let markerRange = lower.range(of: marker) else { return nil }
         let suffix = String(lower[markerRange.upperBound...])
@@ -2323,12 +2553,31 @@ public enum DeterministicPlanningGateway {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         query = query
             .replacingOccurrences(of: #"^(for|about|to)\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+(?:in|on)\s+(?:safari|chrome|google chrome|the browser|browser)$"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return query.isEmpty ? nil : query
     }
 
     private static func firstCapture(pattern: String, in value: String) -> String? {
         firstCaptureWithLocation(pattern: pattern, in: value)?.raw
+    }
+
+    private static func captures(_ value: String, _ pattern: String, count: Int) -> [String]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+        let nsValue = value as NSString
+        let range = NSRange(location: 0, length: nsValue.length)
+        guard let match = regex.firstMatch(in: value, options: [], range: range),
+              match.numberOfRanges > count
+        else {
+            return nil
+        }
+        return (1...count).map { index in
+            let range = match.range(at: index)
+            guard range.location != NSNotFound else { return "" }
+            return nsValue.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
     }
 
     private static func firstCaptureWithLocation(pattern: String, in value: String) -> (raw: String, location: Int)? {
