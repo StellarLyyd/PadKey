@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import Darwin
 import Foundation
 import Vision
 
@@ -146,6 +147,10 @@ enum AgentRuntimeInspector {
                 let modified = parts.dropFirst(4).joined(separator: " ")
                 return OllamaModelSummary(name: String(parts[0]), size: size, modified: modified)
             }
+    }
+
+    static func runShellForTesting(_ executable: String, _ arguments: [String], timeout: TimeInterval = 1.0) -> (exitCode: Int32, output: String) {
+        shell(executable, arguments, timeout: timeout)
     }
 
     private static func pythonModuleCapability(module: String, name: String) -> RuntimeCapability {
@@ -303,9 +308,18 @@ enum AgentRuntimeInspector {
         }
         if group.wait(timeout: .now() + timeout) == .timedOut {
             process.terminate()
+            if group.wait(timeout: .now() + 0.5) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                if group.wait(timeout: .now() + 0.5) == .timedOut {
+                    return (124, "Timed out running \(URL(fileURLWithPath: executable).lastPathComponent).")
+                }
+            }
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         let output = String(data: data, encoding: .utf8) ?? ""
+        guard !process.isRunning else {
+            return (124, output.trimmingCharacters(in: .whitespacesAndNewlines).trimmedNonEmpty ?? "Timed out running \(URL(fileURLWithPath: executable).lastPathComponent).")
+        }
         return (process.terminationStatus, output.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }

@@ -324,6 +324,12 @@ final class MacCommandTests: XCTestCase {
         XCTAssertEqual(models.first?.modified, "9 days ago")
     }
 
+    func testRuntimeInspectorShellTimeoutDoesNotCrash() {
+        let result = AgentRuntimeInspector.runShellForTesting("/bin/sleep", ["2"], timeout: 0.01)
+
+        XCTAssertNotEqual(result.exitCode, 0)
+    }
+
     func testSafariResolvesThroughLaunchServicesWhenInstalled() throws {
         guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") != nil else {
             throw XCTSkip("Safari is not installed on this test Mac.")
