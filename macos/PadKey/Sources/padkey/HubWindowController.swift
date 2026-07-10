@@ -166,7 +166,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
 
     private static let syncPrompts = [
         "PadKey should understand me when I speak softly and naturally.",
-        "My names, product terms, PadKey, Gemini, and Codex should stay spelled correctly.",
+        "My names, product terms, PadKey, and Codex should stay spelled correctly.",
         "Polish this rough thought into something clear, warm, and easy to act on.",
         "I may pause, whisper, speed up, or change direction while I am thinking out loud.",
         "My personal dictionary keeps names, products, domains, and shortcuts spelled correctly."
@@ -892,7 +892,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         contentStack.addArrangedSubview(tabLine(["Personal messages", "Work messages", "Email", "Other", "Auto Cleanup"]))
         contentStack.addArrangedSubview(hero(
             title: "Make PadKey sound like you",
-            subtitle: "Style profiles are local prompts today. Add Gemini to make them smarter.",
+            subtitle: "Style profiles, cleanup, and personal vocabulary stay local.",
             action: "Start now",
             color: PadKeyTheme.teal,
             actionSelector: #selector(openSettings)
@@ -2619,7 +2619,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         headline.font = .systemFont(ofSize: 22, weight: .bold)
         headline.textColor = PadKeyTheme.ink
 
-        let subhead = NSTextField(wrappingLabelWithString: "PadKey keeps capture, voice context, cleanup, history, and insertion local by default. Gemini can join as an optional polish layer when you choose.")
+        let subhead = NSTextField(wrappingLabelWithString: "PadKey keeps capture, voice context, cleanup, history, and insertion local. No cloud polish API is used.")
         subhead.font = .systemFont(ofSize: 13, weight: .medium)
         subhead.textColor = PadKeyTheme.secondaryInk
         subhead.maximumNumberOfLines = 2
@@ -2866,7 +2866,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
 
         left.addArrangedSubview(pipelineToggleRow(
             title: "Auto-polish after dictation",
-            detail: store.hasGeminiAPIKey ? "Runs the polish layer before inserting text." : "Uses local polish until a Gemini key is available.",
+            detail: "Runs local grammar, punctuation, and cleanup before inserting text.",
             isOn: settings.autoPolishAfterDictation,
             action: #selector(toggleAutoPolish)
         ))
@@ -3141,9 +3141,9 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
             accent: PadKeyTheme.teal
         ))
         row.addArrangedSubview(statusTile(
-            title: "AI polish",
-            value: store.hasGeminiAPIKey ? "Configured" : "Optional",
-            detail: store.hasGeminiAPIKey ? "Gemini key is stored in Keychain." : "Local cleanup still works without a key.",
+            title: "Local polish",
+            value: "On device",
+            detail: "Grammar, punctuation, and cleanup run without a cloud key.",
             accent: PadKeyTheme.purple
         ))
         row.addArrangedSubview(statusTile(
@@ -3286,60 +3286,16 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         bottomRow.orientation = .horizontal
         bottomRow.spacing = 16
 
-        let geminiCard = RoundedView(fillColor: PadKeyTheme.softSurface.withAlphaComponent(0.70), radius: 12, strokeColor: NSColor.separatorColor.withAlphaComponent(0.32), strokeWidth: 1)
-        geminiCard.translatesAutoresizingMaskIntoConstraints = false
-        geminiCard.widthAnchor.constraint(equalToConstant: 372).isActive = true
-        geminiCard.heightAnchor.constraint(greaterThanOrEqualToConstant: 292).isActive = true
-
-        let geminiTitle = NSTextField(labelWithString: "Gemini usage")
-        geminiTitle.font = .systemFont(ofSize: 18, weight: .bold)
-        geminiTitle.textColor = PadKeyTheme.ink
-
-        let keyField = NSSecureTextField()
-        keyField.placeholderString = store.hasGeminiAPIKey
-            ? "Stored in Keychain: \(store.maskedGeminiAPIKey)"
-            : "Paste Gemini API key for AI polish"
-        keyField.target = self
-        keyField.action = #selector(saveGeminiKey(_:))
-
-        let usage = store.snapshot.geminiUsage
-        let geminiRows = NSStackView()
-        geminiRows.orientation = .vertical
-        geminiRows.spacing = 7
-        geminiRows.addArrangedSubview(settingsDetailRow("Key", store.hasGeminiAPIKey ? "Stored securely (\(store.maskedGeminiAPIKey))" : "Not configured"))
-        geminiRows.addArrangedSubview(settingsDetailRow("Provider", "Gemini 2.0 Flash polish"))
-        if let details = store.snapshot.geminiKeyDetails {
-            if !details.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                geminiRows.addArrangedSubview(settingsDetailRow("Name", details.name))
-            }
-            if !details.projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                geminiRows.addArrangedSubview(settingsDetailRow("Project", details.projectName))
-            }
-        }
-        geminiRows.addArrangedSubview(settingsDetailRow("Requests", "\(usage.totalRequests)"))
-        geminiRows.addArrangedSubview(settingsDetailRow("Est. tokens", "\(usage.estimatedInputTokens + usage.estimatedOutputTokens)"))
-        if let lastError = usage.lastError, !lastError.isEmpty {
-            geminiRows.addArrangedSubview(settingsDetailRow("Last status", compactStatus(lastError)))
-        }
-
-        [geminiTitle, keyField, geminiRows].forEach {
-            geminiCard.addSubview($0)
-            $0.translatesAutoresizingMaskIntoConstraints = false
-        }
-
-        NSLayoutConstraint.activate([
-            geminiTitle.leadingAnchor.constraint(equalTo: geminiCard.leadingAnchor, constant: 18),
-            geminiTitle.topAnchor.constraint(equalTo: geminiCard.topAnchor, constant: 18),
-            keyField.leadingAnchor.constraint(equalTo: geminiTitle.leadingAnchor),
-            keyField.trailingAnchor.constraint(equalTo: geminiCard.trailingAnchor, constant: -18),
-            keyField.topAnchor.constraint(equalTo: geminiTitle.bottomAnchor, constant: 14),
-            geminiRows.leadingAnchor.constraint(equalTo: geminiTitle.leadingAnchor),
-            geminiRows.trailingAnchor.constraint(equalTo: geminiCard.trailingAnchor, constant: -18),
-            geminiRows.topAnchor.constraint(equalTo: keyField.bottomAnchor, constant: 16),
-            geminiRows.bottomAnchor.constraint(lessThanOrEqualTo: geminiCard.bottomAnchor, constant: -18)
-        ])
-
-        bottomRow.addArrangedSubview(geminiCard)
+        bottomRow.addArrangedSubview(settingsCard(
+            title: "Local polish",
+            rows: [
+                ("Provider", "Local cleanup"),
+                ("Network", "No cloud API calls."),
+                ("Scope", "Grammar, punctuation, filler cleanup, and sentence casing."),
+                ("Personal context", "Dictionary, snippets, and learned phrases stay on this Mac.")
+            ],
+            height: 292
+        ))
         bottomRow.addArrangedSubview(settingsCard(
             title: "Privacy and insertion",
             rows: [
@@ -3394,7 +3350,6 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         }
         let clean = message
             .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: #"AIza[0-9A-Za-z_\-]+"#, with: "[redacted-key]", options: .regularExpression)
         guard clean.count > 82 else { return clean }
         return "\(clean.prefix(82))..."
     }
@@ -3485,7 +3440,7 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
         status.font = .systemFont(ofSize: 12, weight: .semibold)
         status.textColor = PadKeyTheme.secondaryInk
 
-        let transcript = NSTextField(wrappingLabelWithString: syncLiveTranscript.isEmpty ? "Saved samples become phrasing context for Whisper prompts and AI polish." : syncLiveTranscript)
+        let transcript = NSTextField(wrappingLabelWithString: syncLiveTranscript.isEmpty ? "Saved samples become phrasing context for local recognition and cleanup." : syncLiveTranscript)
         transcript.font = .systemFont(ofSize: 13)
         transcript.textColor = syncLiveTranscript.isEmpty ? PadKeyTheme.secondaryInk : PadKeyTheme.ink
         transcript.maximumNumberOfLines = 3
@@ -5216,15 +5171,6 @@ final class HubWindowController: NSWindowController, NSWindowDelegate, NSTextVie
             self?.store.addTransform(name: name, prompt: prompt)
             self?.render()
         }
-    }
-
-    @objc private func saveGeminiKey(_ sender: NSTextField) {
-        guard !sender.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            render()
-            return
-        }
-        store.setGeminiAPIKey(sender.stringValue)
-        render()
     }
 
     func textDidChange(_ notification: Notification) {

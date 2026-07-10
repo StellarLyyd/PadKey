@@ -8,7 +8,6 @@ final class PadKeyStore {
     private let fileURL: URL
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
-    private var cachedGeminiAPIKey = ""
 
     private init() {
         let supportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
@@ -30,9 +29,6 @@ final class PadKeyStore {
             snapshot = PadKeySnapshot.defaults()
             save()
         }
-
-        migrateGeminiKeyToKeychainIfNeeded()
-        refreshGeminiKeyCache()
     }
 
     func save() {
@@ -287,40 +283,6 @@ final class PadKeyStore {
         NotificationCenter.default.post(name: .padKeyInputSourceDidChange, object: self)
     }
 
-    func setGeminiAPIKey(_ key: String) {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        cachedGeminiAPIKey = trimmed
-        KeychainStore.saveGeminiAPIKey(trimmed)
-        snapshot.geminiAPIKey = ""
-        snapshot.geminiKeyStored = !trimmed.isEmpty
-        save()
-    }
-
-    func setGeminiKeyDetails(name: String, projectName: String, projectNumber: String) {
-        snapshot.geminiKeyDetails = GeminiKeyDetails(
-            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            projectName: projectName.trimmingCharacters(in: .whitespacesAndNewlines),
-            projectNumber: projectNumber.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
-        save()
-    }
-
-    func addGeminiUsage(promptCharacters: Int, responseCharacters: Int) {
-        snapshot.geminiUsage.totalRequests += 1
-        snapshot.geminiUsage.estimatedInputTokens += max(1, promptCharacters / 4)
-        snapshot.geminiUsage.estimatedOutputTokens += max(1, responseCharacters / 4)
-        snapshot.geminiUsage.lastUsedAt = Date()
-        snapshot.geminiUsage.lastError = nil
-        save()
-    }
-
-    func addGeminiFailure(_ message: String) {
-        snapshot.geminiUsage.totalRequests += 1
-        snapshot.geminiUsage.lastUsedAt = Date()
-        snapshot.geminiUsage.lastError = Self.redactedGeminiError(message)
-        save()
-    }
-
     func applyPersonalRules(to text: String) -> String {
         var output = text
 
@@ -402,14 +364,6 @@ final class PadKeyStore {
 
     var recentInsertionDiagnostics: [TranscriptRecord] {
         Array(snapshot.history.prefix(12))
-    }
-
-    var geminiAPIKey: String {
-        cachedGeminiAPIKey
-    }
-
-    var hasGeminiAPIKey: Bool {
-        snapshot.geminiKeyStored == true || !cachedGeminiAPIKey.isEmpty
     }
 
     var pipelineSettings: PipelineSettings {
@@ -500,33 +454,6 @@ final class PadKeyStore {
 
     var learnedPhrases: [LearnedPhrase] {
         snapshot.learnedPhrases ?? []
-    }
-
-    var maskedGeminiAPIKey: String {
-        let key = cachedGeminiAPIKey
-        guard !key.isEmpty else { return hasGeminiAPIKey ? "Stored" : "Not configured" }
-        guard key.count > 8 else { return hasGeminiAPIKey ? "Stored" : "Not configured" }
-        return "\(key.prefix(4))...\(key.suffix(4))"
-    }
-
-    private func refreshGeminiKeyCache() {
-        let key = KeychainStore.readGeminiAPIKey()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        cachedGeminiAPIKey = key
-        let stored = !key.isEmpty
-        if snapshot.geminiKeyStored != stored {
-            snapshot.geminiKeyStored = stored
-            save()
-        }
-    }
-
-    private func migrateGeminiKeyToKeychainIfNeeded() {
-        let legacyKey = snapshot.geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !legacyKey.isEmpty else { return }
-        cachedGeminiAPIKey = legacyKey
-        KeychainStore.saveGeminiAPIKey(legacyKey)
-        snapshot.geminiAPIKey = ""
-        snapshot.geminiKeyStored = true
-        save()
     }
 
     static func wordCount(_ text: String) -> Int {
@@ -626,15 +553,6 @@ final class PadKeyStore {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func redactedGeminiError(_ message: String) -> String {
-        let redacted = message.replacingOccurrences(
-            of: #"AIza[0-9A-Za-z_\-]+"#,
-            with: "[redacted-key]",
-            options: .regularExpression
-        )
-        guard redacted.count > 220 else { return redacted }
-        return "\(redacted.prefix(220))..."
-    }
 }
 
 struct PadKeySnapshot: Codable {
@@ -648,10 +566,6 @@ struct PadKeySnapshot: Codable {
     var meetings: [MeetingRecord]?
     var voiceSyncSamples: [VoiceSyncSample]?
     var pipelineSettings: PipelineSettings?
-    var geminiAPIKey: String
-    var geminiKeyStored: Bool?
-    var geminiKeyDetails: GeminiKeyDetails?
-    var geminiUsage: GeminiUsage
     var selectedInputSource: PadKeyInputSource?
     var learnedPhrases: [LearnedPhrase]?
 
@@ -665,8 +579,7 @@ struct PadKeySnapshot: Codable {
             ],
             dictionary: [
                 DictionaryEntry(id: UUID(), phrase: "PadKey", replacement: nil, createdAt: Date()),
-                DictionaryEntry(id: UUID(), phrase: "Codex", replacement: nil, createdAt: Date()),
-                DictionaryEntry(id: UUID(), phrase: "Gemini", replacement: nil, createdAt: Date())
+                DictionaryEntry(id: UUID(), phrase: "Codex", replacement: nil, createdAt: Date())
             ],
             snippets: [
                 SnippetEntry(id: UUID(), trigger: "organize thoughts prompt", expansion: "Organize these unstructured thoughts into a clear, polished version with headings, decisions, and next actions.", createdAt: Date()),
@@ -680,10 +593,6 @@ struct PadKeySnapshot: Codable {
             meetings: [],
             voiceSyncSamples: [],
             pipelineSettings: .defaults,
-            geminiAPIKey: "",
-            geminiKeyStored: false,
-            geminiKeyDetails: nil,
-            geminiUsage: GeminiUsage(totalRequests: 0, estimatedInputTokens: 0, estimatedOutputTokens: 0, lastUsedAt: nil, lastError: nil),
             selectedInputSource: .defaultHardware,
             learnedPhrases: []
         )
@@ -701,18 +610,6 @@ struct PadKeySnapshot: Codable {
         if copy.selectedInputSource == nil { copy.selectedInputSource = .defaultHardware }
         if copy.learnedPhrases == nil { copy.learnedPhrases = [] }
         copy.pipelineSettings = copy.pipelineSettings?.normalized()
-        if copy.geminiKeyStored == nil { copy.geminiKeyStored = !copy.geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        if let details = copy.geminiKeyDetails {
-            let isLegacyPlaceholder = details.name == "PADKEY API Key"
-                && !details.projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !details.projectNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let isEmpty = details.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && details.projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && details.projectNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if isLegacyPlaceholder || isEmpty {
-                copy.geminiKeyDetails = nil
-            }
-        }
         return copy
     }
 }
@@ -919,18 +816,4 @@ struct PipelineSettings: Codable {
         }
         return copy
     }
-}
-
-struct GeminiUsage: Codable {
-    var totalRequests: Int
-    var estimatedInputTokens: Int
-    var estimatedOutputTokens: Int
-    var lastUsedAt: Date?
-    var lastError: String?
-}
-
-struct GeminiKeyDetails: Codable {
-    var name: String
-    var projectName: String
-    var projectNumber: String
 }
