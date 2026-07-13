@@ -2,6 +2,49 @@ import XCTest
 @testable import PadKeyDaemonCore
 
 final class DaemonCoreTests: XCTestCase {
+    func testWorkflowOutcomeVerifierRejectsDeliveredButUnobservedNavigation() {
+        let before = workflowObservation(app: "Safari", ax: ["AXTextField Address"])
+        let after = workflowObservation(app: "Safari", ax: ["AXTextField Address"])
+        let workflow = WorkflowDecomposer.decompose(
+            instruction: "open google.com in Safari",
+            observation: before
+        )
+
+        let result = WorkflowOutcomeVerifier.evaluate(workflow, before: before, after: after)
+
+        XCTAssertFalse(result.satisfied)
+        XCTAssertTrue(result.pendingCriteria.contains { $0.signal == .urlLoaded })
+    }
+
+    func testWorkflowOutcomeVerifierAcceptsObservedNavigationDestination() {
+        let before = workflowObservation(app: "Safari", ax: ["AXTextField Address"])
+        let after = workflowObservation(app: "Safari", ax: ["AXTextField Address value google.com", "Google Search"])
+        let workflow = WorkflowDecomposer.decompose(
+            instruction: "open google.com in Safari",
+            observation: before
+        )
+
+        let result = WorkflowOutcomeVerifier.evaluate(workflow, before: before, after: after)
+
+        XCTAssertTrue(result.satisfied, result.message)
+        XCTAssertTrue(result.verifiedCriteria.contains { $0.signal == .urlLoaded })
+    }
+
+    private func workflowObservation(app: String, ax: [String]) -> ObservationSnapshot {
+        ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: app,
+            bundleIdentifier: "com.example.\(app.lowercased())",
+            processIdentifier: 42,
+            supportTier: .assisted,
+            accessibilityElementCount: ax.count,
+            focusedElementDescription: ax.first,
+            screenRecordingGranted: false,
+            ocrSummary: nil,
+            focusedWindowAXTree: ax
+        )
+    }
+
     func testHardConfirmTermsAlwaysRequireApprovalEvenInFullAccess() {
         let actions = [ComputerUseAction(tool: .click, target: "Send button")]
         let risk = ProductionSafetyPolicy.risk(for: "press send", actions: actions)
@@ -12,6 +55,29 @@ final class DaemonCoreTests: XCTestCase {
             risk: risk,
             supportTier: .fullySupported
         ))
+    }
+
+    func testPermissionAndApprovalFailuresNeverTriggerAutomaticRecovery() {
+        XCTAssertFalse(ComputerUseFailureKind.permissionMissing.allowsAutomaticRecovery)
+        XCTAssertFalse(ComputerUseFailureKind.approvalRequired.allowsAutomaticRecovery)
+        XCTAssertFalse(ComputerUseFailureKind.targetAmbiguous.allowsAutomaticRecovery)
+        XCTAssertFalse(ComputerUseFailureKind.unsupported.allowsAutomaticRecovery)
+        XCTAssertTrue(ComputerUseFailureKind.targetNotFound.allowsAutomaticRecovery)
+        XCTAssertTrue(ComputerUseFailureKind.verificationFailed.allowsAutomaticRecovery)
+    }
+
+    func testSecurityAndPrivacyNavigationAlwaysRequiresHardConfirmation() {
+        let actions = [
+            ComputerUseAction(tool: .click, target: "Security & Privacy"),
+            ComputerUseAction(tool: .click, target: "Accessibility"),
+            ComputerUseAction(tool: .click, target: "Allow access to the following apps")
+        ]
+
+        XCTAssertTrue(ProductionSafetyPolicy.requiresHardConfirmation(
+            instruction: "Fix the problem",
+            actions: actions
+        ))
+        XCTAssertEqual(ProductionSafetyPolicy.risk(for: "Fix the problem", actions: actions), .destructive)
     }
 
     func testReadOnlyContextDoesNotAllowExecutionPlans() {
@@ -40,6 +106,24 @@ final class DaemonCoreTests: XCTestCase {
         )
 
         XCTAssertNoThrow(try ProductionSafetyPolicy.validate(plan))
+    }
+
+    func testNaturalAppClosePhrasesUseGeneralQuitPrimitive() throws {
+        for phrase in ["close Slack", "quit the Slack app", "can you exit Slack", "shut down Slack please"] {
+            let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(instruction: phrase))
+
+            XCTAssertEqual(plan.actions, [ComputerUseAction(tool: .quitApp, value: "Slack")], phrase)
+            XCTAssertEqual(plan.reason, "Deterministic app lifecycle plan", phrase)
+            XCTAssertFalse(plan.requiresApproval, phrase)
+        }
+    }
+
+    func testCloseWindowAndTabAreNotMisclassifiedAsQuitApp() throws {
+        for phrase in ["close window", "close this window", "close the tab", "close Slack window"] {
+            let plan = try DeterministicPlanningGateway.plan(ComputerUsePlanRequest(instruction: phrase))
+
+            XCTAssertFalse(plan.actions.contains(where: { $0.tool == .quitApp }), phrase)
+        }
     }
 
     func testPointerActionsRequireCoordinates() {
@@ -1475,5 +1559,112 @@ final class DaemonCoreTests: XCTestCase {
         XCTAssertTrue(manifest.cases.contains { $0.id == "chrome-two-window-workspace" })
         XCTAssertTrue(manifest.cases.contains { $0.id == "weak-signal" })
         XCTAssertTrue(manifest.cases.contains { $0.id == "verification-fail" })
+    }
+
+    func testLockedScreenFailuresArePermissionTypedWithUnlockRecovery() {
+        let message = "Mac screen is locked; unlock the Mac before PadKey can observe or control the interactive desktop."
+        let actionResult = ComputerUseActionResult(
+            action: ComputerUseAction(tool: .focusElement, target: "search field"),
+            state: .blocked,
+            verified: false,
+            message: message
+        )
+
+        XCTAssertEqual(actionResult.failureKind, .permissionMissing)
+
+        let loop = ComputerUseLoopResponse(
+            ok: false,
+            instruction: "Open Finder and focus the search field",
+            accessMode: .fullAccess,
+            startedAt: Date(),
+            finishedAt: Date(),
+            finalState: .failed,
+            turns: [],
+            message: message
+        )
+        let report = ComputerUseLoopAuditor.audit(loop)
+
+        XCTAssertEqual(report.failureKinds, [.permissionMissing])
+        XCTAssertEqual(report.nextStep, "Unlock the Mac and retry the same instruction.")
+    }
+
+    func testSemanticVerifierRejectsPostedClickWithoutObservableOutcome() {
+        let action = ComputerUseAction(tool: .click, x: 0.5, y: 0.5)
+        let delivered = ComputerUseActionResult(
+            action: action,
+            state: .succeeded,
+            verified: true,
+            message: "Clicked the requested point."
+        )
+        let unchanged = semanticObservation(fingerprint: "0000000000000000")
+
+        let result = ComputerUseSemanticVerifier.reconcile(delivered, before: unchanged, after: unchanged)
+
+        XCTAssertEqual(result.state, .failed)
+        XCTAssertFalse(result.verified)
+        XCTAssertEqual(result.failureKind, .verificationFailed)
+    }
+
+    func testSemanticVerifierAcceptsClickWhenScreenMeaningfullyChanges() {
+        let action = ComputerUseAction(tool: .click, x: 0.5, y: 0.5)
+        let delivered = ComputerUseActionResult(
+            action: action,
+            state: .succeeded,
+            verified: true,
+            message: "Clicked the requested point."
+        )
+
+        let result = ComputerUseSemanticVerifier.reconcile(
+            delivered,
+            before: semanticObservation(fingerprint: "0000000000000000"),
+            after: semanticObservation(fingerprint: "000000000000000f")
+        )
+
+        XCTAssertEqual(result.state, .succeeded)
+        XCTAssertTrue(result.verified)
+    }
+
+    func testSemanticVerifierRequiresTypedValueToAppearOrChangeFocusedContent() {
+        let action = ComputerUseAction(tool: .typeText, text: "hello PadKey")
+        let delivered = ComputerUseActionResult(
+            action: action,
+            state: .succeeded,
+            verified: true,
+            message: "Typed text."
+        )
+        let before = semanticObservation(axTree: ["- role=AXTextField value="])
+        let after = semanticObservation(axTree: ["- role=AXTextField value=hello PadKey"])
+
+        let result = ComputerUseSemanticVerifier.reconcile(delivered, before: before, after: after)
+
+        XCTAssertEqual(result.state, .succeeded)
+        XCTAssertTrue(result.verified)
+        XCTAssertTrue(result.message.contains("typed value"))
+    }
+
+    private func semanticObservation(
+        axTree: [String] = ["- role=AXWindow title=Fixture"],
+        fingerprint: String = "0000000000000000"
+    ) -> ObservationSnapshot {
+        ObservationSnapshot(
+            capturedAt: Date(),
+            frontmostAppName: "Fixture",
+            bundleIdentifier: "com.example.fixture",
+            processIdentifier: 42,
+            supportTier: .fullySupported,
+            accessibilityElementCount: axTree.count,
+            focusedElementDescription: "AXTextField",
+            screenRecordingGranted: true,
+            ocrSummary: nil,
+            focusedWindowAXTree: axTree,
+            screenshot: ComputerUseScreenshotObservation(
+                captured: true,
+                width: 100,
+                height: 100,
+                byteEstimate: 10_000,
+                displayName: "Built-in",
+                contentFingerprint: fingerprint
+            )
+        )
     }
 }

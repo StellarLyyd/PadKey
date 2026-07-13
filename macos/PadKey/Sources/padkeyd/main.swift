@@ -47,15 +47,34 @@ private struct ResolvedApplication {
 }
 
 private struct LocalVisualPlannerRequest: Codable {
+    struct Options: Codable {
+        var numContext: Int
+        var temperature: Double
+
+        private enum CodingKeys: String, CodingKey {
+            case numContext = "num_ctx"
+            case temperature
+        }
+    }
+
     var model: String
     var prompt: String
     var stream: Bool
     var format: String
     var images: [String]?
+    var think: Bool
+    var keepAlive: String
+    var options: Options
+
+    private enum CodingKeys: String, CodingKey {
+        case model, prompt, stream, format, images, think, options
+        case keepAlive = "keep_alive"
+    }
 }
 
 private struct LocalVisualPlannerResponse: Codable {
     var response: String
+    var thinking: String?
 }
 
 private struct LocalModelTagsResponse: Codable {
@@ -64,6 +83,10 @@ private struct LocalModelTagsResponse: Codable {
     }
 
     var models: [Model]
+}
+
+private struct LocalModelShowResponse: Codable {
+    var capabilities: [String]?
 }
 
 private struct ModelPlanDraft: Codable {
@@ -96,6 +119,8 @@ private struct VisualPlannerFailureContext: Codable {
 }
 
 private final class PadKeyDaemon {
+    private static let lockedScreenMessage = "Mac screen is locked; unlock the Mac before PadKey can observe or control the interactive desktop."
+
     private let startedAt = Date()
     private let port: UInt16
     private let queue = DispatchQueue(label: "com.stellarlyyd.padkeyd.listener", qos: .userInitiated)
@@ -104,6 +129,7 @@ private final class PadKeyDaemon {
     private var lastFailure: String?
     private let visualPlannerURL = URL(string: ProcessInfo.processInfo.environment["PADKEY_LOCAL_PLANNER_URL"] ?? "http://127.0.0.1:11434/api/generate")
     private let visualPlannerModelOverride = ProcessInfo.processInfo.environment["PADKEY_LOCAL_PLANNER_MODEL"]
+    private var modelCapabilityCache: [String: Set<String>] = [:]
 
     init(port: UInt16) {
         self.port = port
@@ -133,6 +159,8 @@ private final class PadKeyDaemon {
             case .failed(let error):
                 self?.listenerReady = false
                 self?.lastFailure = error.localizedDescription
+                FileHandle.standardError.write(Data("padkeyd listener failed: \(error.localizedDescription)\n".utf8))
+                exit(1)
             case .cancelled:
                 self?.listenerReady = false
             default:
@@ -337,9 +365,13 @@ private final class PadKeyDaemon {
             screenRecordingGranted: CGPreflightScreenCaptureAccess(),
             microphoneGranted: nil
         )
+        let screenLocked = isScreenLocked()
+        let localVisionModel = selectedVisualPlannerModel()
         var gaps: [String] = []
         if !permissions.accessibilityGranted { gaps.append("Accessibility permission is not granted to padkeyd.") }
         if !permissions.screenRecordingGranted { gaps.append("Screen Recording permission is not granted to padkeyd.") }
+        if screenLocked { gaps.append(Self.lockedScreenMessage) }
+        if localVisionModel == nil { gaps.append("No installed local Ollama model advertises vision capability; universal visual planning is unavailable.") }
         if let lastFailure { gaps.append("Listener issue: \(lastFailure)") }
         let eventLogReady = prepareEventLogDirectory() != nil
         if !eventLogReady { gaps.append("Event log directory is not writable.") }
@@ -355,17 +387,36 @@ private final class PadKeyDaemon {
             port: port,
             permissions: permissions,
             loop: ObservePlanActLoopStatus(
-                observationReady: true,
-                plannerReady: true,
-                executorReady: true,
-                verifierReady: true,
+                observationReady: !screenLocked,
+                plannerReady: localVisionModel != nil,
+                executorReady: !screenLocked,
+                verifierReady: !screenLocked,
                 eventLogReady: eventLogReady
             ),
             gaps: gaps
         )
     }
 
-    private func observe() -> ObservationSnapshot {
+    private func observe(includeOCR: Bool = true) -> ObservationSnapshot {
+        if isScreenLocked() {
+            return ObservationSnapshot(
+                capturedAt: Date(),
+                frontmostAppName: "Locked screen",
+                bundleIdentifier: "com.apple.loginwindow",
+                processIdentifier: nil,
+                supportTier: .unsupported,
+                accessibilityElementCount: nil,
+                focusedElementDescription: "Mac screen is locked",
+                screenRecordingGranted: CGPreflightScreenCaptureAccess(),
+                ocrSummary: Self.lockedScreenMessage,
+                windowList: [],
+                focusedWindowAXTree: [Self.lockedScreenMessage],
+                screenshot: nil,
+                ocrText: [],
+                clipboardText: nil
+            )
+        }
+
         let app = NSWorkspace.shared.frontmostApplication
         let name = app?.localizedName ?? "Unknown app"
         let bundleIdentifier = app?.bundleIdentifier
@@ -374,12 +425,12 @@ private final class PadKeyDaemon {
         let ax = pid.map { accessibilitySummary(pid: $0) }
         let screenAllowed = CGPreflightScreenCaptureAccess()
         let ocrText: [ComputerUseVisibleTextObservation]
-        if screenAllowed {
+        if screenAllowed && includeOCR {
             ocrText = (try? recognizedScreenTextObservations()) ?? []
         } else {
             ocrText = []
         }
-        let ocrSummary = screenAllowed
+        let ocrSummary = screenAllowed && includeOCR
             ? (ocrText.isEmpty
                 ? "Screen capture is permitted; OCR recognized no readable text in this snapshot."
                 : ocrText.prefix(12).map(\.text).joined(separator: " | "))
@@ -395,14 +446,33 @@ private final class PadKeyDaemon {
             screenRecordingGranted: screenAllowed,
             ocrSummary: ocrSummary,
             windowList: visibleWindowList(limit: 40),
-            focusedWindowAXTree: pid.map { focusedWindowAccessibilityTree(pid: $0, limit: 90) } ?? ["No frontmost process is available."],
+            focusedWindowAXTree: pid.map { focusedWindowAccessibilityTree(pid: $0, limit: 60) } ?? ["No frontmost process is available."],
             screenshot: screenshotObservation(),
             ocrText: ocrText,
             clipboardText: boundedClipboardText()
         )
     }
 
+    private func isScreenLocked() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+              let rawValue = session["CGSSessionScreenIsLocked"]
+        else {
+            return false
+        }
+        if let locked = rawValue as? Bool {
+            return locked
+        }
+        if let locked = rawValue as? NSNumber {
+            return locked.boolValue
+        }
+        return false
+    }
+
     private func plan(for request: ComputerUsePlanRequest) throws -> ComputerUsePlan {
+        let deterministicPlan = try DeterministicPlanningGateway.plan(request)
+        if shouldUseDeterministicFastPath(deterministicPlan) {
+            return deterministicPlan
+        }
         if let observation = request.observation,
            shouldTryVisualPlanner(instruction: request.instruction),
            let visualPlan = localVisualModelPlan(
@@ -413,7 +483,22 @@ private final class PadKeyDaemon {
            ) {
             return visualPlan
         }
-        return try DeterministicPlanningGateway.plan(request)
+        return deterministicPlan
+    }
+
+    private func shouldUseDeterministicFastPath(_ plan: ComputerUsePlan) -> Bool {
+        switch plan.type {
+        case .answer:
+            return true
+        case .clarification, .unsupported:
+            return false
+        case .actionPlan, .multiStepPlan:
+            guard !plan.actions.isEmpty else { return false }
+            guard plan.reason != "Natural instruction requires observe-plan-act loop" else {
+                return false
+            }
+            return plan.actions.contains { ![.wait, .reobserve].contains($0.tool) }
+        }
     }
 
     private func shouldTryVisualPlanner(instruction: String) -> Bool {
@@ -457,29 +542,38 @@ private final class PadKeyDaemon {
             instruction: instruction,
             observation: observation,
             axSummary: observation.focusedWindowAXTree.isEmpty
-                ? (observation.processIdentifier.map { accessibilityTreeSummary(pid: $0, limit: 90) } ?? ["No frontmost process is available."])
+                ? (observation.processIdentifier.map { accessibilityTreeSummary(pid: $0, limit: 60) } ?? ["No frontmost process is available."])
                 : observation.focusedWindowAXTree,
             failure: failure
         )
-        let model = selectedVisualPlannerModel()
+        guard let model = selectedVisualPlannerModel() else {
+            appendEvent([
+                "type": "plannerUnavailable",
+                "reason": "No installed local model advertises vision capability"
+            ])
+            return nil
+        }
         let payload = LocalVisualPlannerRequest(
             model: model,
             prompt: prompt,
             stream: false,
             format: "json",
-            images: shouldSendScreenImage(to: model) ? captureScreenImageBase64().map { [$0] } : nil
+            images: captureScreenImageBase64().map { [$0] },
+            think: true,
+            keepAlive: "30m",
+            options: .init(numContext: 8_192, temperature: 0.1)
         )
         guard let body = try? JSONEncoder().encode(payload) else { return nil }
 
         var request = URLRequest(url: visualPlannerURL)
         request.httpMethod = "POST"
-        request.timeoutInterval = 8
+        request.timeoutInterval = 16
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
 
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 8
-        configuration.timeoutIntervalForResource = 10
+        configuration.timeoutIntervalForRequest = 16
+        configuration.timeoutIntervalForResource = 18
         let session = URLSession(configuration: configuration)
         let semaphore = DispatchSemaphore(value: 0)
         var output: Result<Data, Error>?
@@ -489,19 +583,55 @@ private final class PadKeyDaemon {
                 output = .failure(error)
                 return
             }
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), let data else {
-                output = .failure(NSError(domain: "padkeyd.visualPlanner", code: 1))
+            guard let http = response as? HTTPURLResponse else {
+                output = .failure(NSError(
+                    domain: "padkeyd.visualPlanner",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Ollama returned no HTTP response"]
+                ))
+                return
+            }
+            guard (200..<300).contains(http.statusCode), let data else {
+                let detail = data.flatMap { String(data: $0, encoding: .utf8) } ?? "empty response"
+                output = .failure(NSError(
+                    domain: "padkeyd.visualPlanner",
+                    code: http.statusCode,
+                    userInfo: [NSLocalizedDescriptionKey: "Ollama HTTP \(http.statusCode): \(String(detail.prefix(500)))"]
+                ))
                 return
             }
             output = .success(data)
         }.resume()
 
-        guard semaphore.wait(timeout: .now() + 10) == .success,
-              let data = try? output?.get(),
-              let envelope = try? JSONDecoder().decode(LocalVisualPlannerResponse.self, from: data),
-              let json = extractJSONObject(from: envelope.response),
-              let draft = try? JSONDecoder().decode(ModelPlanDraft.self, from: Data(json.utf8))
-        else {
+        guard semaphore.wait(timeout: .now() + 18) == .success else {
+            appendPlannerFailure("Local vision model timed out")
+            return nil
+        }
+        guard let output else {
+            appendPlannerFailure("Local vision model returned no transport result")
+            return nil
+        }
+        let data: Data
+        do {
+            data = try output.get()
+        } catch {
+            appendPlannerFailure("Local vision model request failed: \(error.localizedDescription)")
+            return nil
+        }
+        guard let envelope = try? JSONDecoder().decode(LocalVisualPlannerResponse.self, from: data) else {
+            appendPlannerFailure("Local vision model returned an invalid Ollama envelope")
+            return nil
+        }
+        guard let modelText = envelope.response.nilIfBlank ?? envelope.thinking?.nilIfBlank else {
+            appendPlannerFailure("Local vision model returned no plan text")
+            return nil
+        }
+        guard let json = extractJSONObject(from: modelText) else {
+            appendPlannerFailure("Local vision model plan did not contain a JSON object")
+            return nil
+        }
+        guard let draft = try? JSONDecoder().decode(ModelPlanDraft.self, from: Data(json.utf8)) else {
+            appendPlannerFailure("Local vision model JSON did not match the typed action schema")
             return nil
         }
 
@@ -512,6 +642,13 @@ private final class PadKeyDaemon {
             observation: observation,
             fallbackReason: failure == nil ? "Local visual model planner" : "Local visual model recovery planner"
         )
+    }
+
+    private func appendPlannerFailure(_ reason: String) {
+        appendEvent([
+            "type": "visualPlannerFailure",
+            "reason": boundedText(reason, limit: 500)
+        ])
     }
 
     private func visualPlannerPrompt(
@@ -539,13 +676,16 @@ private final class PadKeyDaemon {
 
         Hard constraints:
         - Never invent tools outside the allowed tool list.
-        - Prefer visible Accessibility targets by exact label when clicking.
+        - When the Accessibility summary contains the requested field or control, you MUST use its exact visible label with focusElement, setElementValue, or activateElement instead of coordinates.
+        - A request to put the cursor, caret, or insertion point in a field means focusElement. It does not mean moveMouse.
+        - Use moveMouse only when the user explicitly asks to move or hover the mouse pointer. Never use moveMouse alone to focus, choose, press, or open something.
         - If no stable Accessibility target exists but the control is visible in the screenshot, use moveMouse, click, doubleClick, rightClick, or drag with x/y coordinates.
         - Prefer normalized coordinates from 0.0 to 1.0 relative to the attached screenshot/main display. Use endX/endY only for drag.
         - Browser navigation must be composed as pressKeyCombo command+l, typeText URL or search URL, then pressKey return.
         - New windows must be composed as pressKeyCombo command+n, then wait.
         - Window layout must use moveResizeWindow with value leftHalf, rightHalf, or full.
         - Reading, screenshots, OCR, and clipboard are perception inputs, not action tools. Use reobserve when you need fresh perception.
+        - Never try to repair a missing permission by navigating or changing macOS Privacy, Security, Accessibility, Screen Recording, or Automation settings. Stop with a clear permission explanation so the user can grant it directly.
         - If the instruction would send, submit, call, buy, delete, upload, post, publish, install, use Terminal, enter credentials, or handle payment/medical content, return a clarification or a plan that will require approval; do not hide risk.
         - If the current app cannot be controlled from the available context, return unsupported or clarification.
         - Keep plans under 16 actions.
@@ -560,7 +700,7 @@ private final class PadKeyDaemon {
         - screen recording granted: \(observation.screenRecordingGranted)
 
         Window list:
-        \(observation.windowList.prefix(20).map { window in
+        \(observation.windowList.prefix(12).map { window in
             let frame = window.frame.map { "x=\(Int($0.x)) y=\(Int($0.y)) w=\(Int($0.width)) h=\(Int($0.height))" } ?? "frame=unknown"
             return "- owner=\(window.ownerName) title=\(window.title ?? "untitled") pid=\(window.processIdentifier.map(String.init) ?? "unknown") \(frame)"
         }.joined(separator: "\n"))
@@ -569,7 +709,7 @@ private final class PadKeyDaemon {
         \(observation.screenshot.map { "captured=\($0.captured) width=\($0.width) height=\($0.height) byteEstimate=\($0.byteEstimate) display=\($0.displayName ?? "unknown")" } ?? "not captured")
 
         OCR text:
-        \(observation.ocrText.prefix(40).map { "- \($0.text) @ x=\(String(format: "%.3f", $0.centerX)) y=\(String(format: "%.3f", $0.centerY)) confidence=\(String(format: "%.2f", $0.confidence))" }.joined(separator: "\n"))
+        \(observation.ocrText.prefix(25).map { "- \($0.text) @ x=\(String(format: "%.3f", $0.centerX)) y=\(String(format: "%.3f", $0.centerY)) confidence=\(String(format: "%.2f", $0.confidence))" }.joined(separator: "\n"))
 
         Clipboard:
         \(observation.clipboardText ?? "empty or unavailable")
@@ -635,23 +775,27 @@ private final class PadKeyDaemon {
         } catch {
             appendEvent([
                 "type": "visualPlanRejected",
-                "error": error.localizedDescription,
-                "instruction": instruction
+                "error": error.localizedDescription
             ])
             return nil
         }
     }
 
-    private func selectedVisualPlannerModel() -> String {
+    private func selectedVisualPlannerModel() -> String? {
         if let override = visualPlannerModelOverride?.nilIfBlank {
-            return override
+            return modelSupportsVision(override) ? override : nil
         }
         let installed = installedLocalModelNames()
-        let preferred = ["gemma4:12b-mlx", "qwen3:4b", "qwen2.5-coder:7b", "llava:latest"]
-        if let match = preferred.first(where: installed.contains) {
-            return match
+        let preferred = [
+            "qwen3-vl:4b", "qwen3-vl:8b", "qwen3-vl:latest",
+            "qwen2.5vl:7b", "qwen2.5vl:3b", "qwen2.5vl:latest",
+            "gemma3:4b", "gemma3:12b", "gemma3:latest",
+            "llava:latest"
+        ]
+        for name in preferred where installed.contains(name) && modelSupportsVision(name) {
+            return name
         }
-        return installed.first ?? "llava:latest"
+        return installed.first(where: modelSupportsVision)
     }
 
     private func installedLocalModelNames() -> [String] {
@@ -676,17 +820,33 @@ private final class PadKeyDaemon {
         return names
     }
 
-    private func shouldSendScreenImage(to model: String) -> Bool {
-        if ProcessInfo.processInfo.environment["PADKEY_LOCAL_PLANNER_SEND_IMAGES"] == "1" {
-            return true
+    private func modelSupportsVision(_ model: String) -> Bool {
+        if let cached = modelCapabilityCache[model] {
+            return cached.contains("vision")
         }
-        let lower = model.lowercased()
-        return lower.contains("llava")
-            || lower.contains("vision")
-            || lower.contains("qwen2.5vl")
-            || lower.contains("qwen-vl")
-            || lower.contains("moondream")
-            || lower.contains("bakllava")
+        guard let showURL = URL(string: "http://127.0.0.1:11434/api/show") else { return false }
+        var request = URLRequest(url: showURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 2
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["model": model])
+
+        let semaphore = DispatchSemaphore(value: 0)
+        var capabilities = Set<String>()
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            defer { semaphore.signal() }
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let data,
+                  let details = try? JSONDecoder().decode(LocalModelShowResponse.self, from: data)
+            else {
+                return
+            }
+            capabilities = Set((details.capabilities ?? []).map { $0.lowercased() })
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 2.5)
+        modelCapabilityCache[model] = capabilities
+        return capabilities.contains("vision")
     }
 
     private func extractJSONObject(from response: String) -> String? {
@@ -711,12 +871,70 @@ private final class PadKeyDaemon {
             width: image.width,
             height: image.height,
             byteEstimate: image.bytesPerRow * image.height,
-            displayName: NSScreen.main?.localizedName
+            displayName: NSScreen.main?.localizedName,
+            contentFingerprint: perceptualFingerprint(of: image)
         )
     }
 
+    private func perceptualFingerprint(of image: CGImage) -> String? {
+        let width = 9
+        let height = 8
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        guard let context = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return nil
+        }
+        context.interpolationQuality = .low
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        var hash: UInt64 = 0
+        var bit: UInt64 = 1
+        for y in 0..<height {
+            for x in 0..<(width - 1) {
+                if pixels[(y * width) + x] > pixels[(y * width) + x + 1] {
+                    hash |= bit
+                }
+                bit <<= 1
+            }
+        }
+        return String(format: "%016llx", hash)
+    }
+
     private func captureScreenImageBase64() -> String? {
-        guard let image = captureScreenImage() else { return nil }
+        guard let source = captureScreenImage() else { return nil }
+        let maxDimension = 1_280.0
+        let sourceWidth = Double(source.width)
+        let sourceHeight = Double(source.height)
+        let scale = min(1, maxDimension / max(sourceWidth, sourceHeight))
+        let targetWidth = max(1, Int((sourceWidth * scale).rounded()))
+        let targetHeight = max(1, Int((sourceHeight * scale).rounded()))
+        let image: CGImage
+        if scale < 1 {
+            guard let context = CGContext(
+                data: nil,
+                width: targetWidth,
+                height: targetHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                return nil
+            }
+            context.interpolationQuality = .medium
+            context.draw(source, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+            guard let resized = context.makeImage() else { return nil }
+            image = resized
+        } else {
+            image = source
+        }
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
             return nil
@@ -839,6 +1057,26 @@ private final class PadKeyDaemon {
             )
         }
 
+        if isScreenLocked() {
+            let after = afterForEarlyReturn()
+            return ComputerUseExecutionResponse(
+                ok: false,
+                plan: plan,
+                beforeObservation: before,
+                afterObservation: after,
+                results: plan.actions.map {
+                    ComputerUseActionResult(
+                        action: $0,
+                        state: .blocked,
+                        verified: false,
+                        message: Self.lockedScreenMessage,
+                        failureKind: .permissionMissing
+                    )
+                },
+                message: Self.lockedScreenMessage
+            )
+        }
+
         do {
             try ProductionSafetyPolicy.validate(plan)
         } catch {
@@ -906,11 +1144,22 @@ private final class PadKeyDaemon {
 
         while !pendingActions.isEmpty && results.count < 24 {
             let action = pendingActions.removeFirst()
-            let result = perform(action: action, observation: currentObservation)
+            let actionBefore = currentObservation
+            let delivered = perform(action: action, observation: actionBefore)
+            if delivered.state == .succeeded {
+                Thread.sleep(forTimeInterval: verificationDelay(for: action))
+            }
+            let actionAfter = observe(includeOCR: action.tool == .reobserve)
+            let result = ComputerUseSemanticVerifier.reconcile(
+                delivered,
+                before: actionBefore,
+                after: actionAfter
+            )
             results.append(result)
-            currentObservation = observe()
+            currentObservation = actionAfter
             if result.state == .blocked || result.state == .failed {
-                guard recoveryAttempts < 2,
+                guard (result.failureKind ?? .verificationFailed).allowsAutomaticRecovery,
+                      recoveryAttempts < 2,
                       let instruction,
                       let recoveryActions = recoveryActions(
                         for: result,
@@ -943,16 +1192,54 @@ private final class PadKeyDaemon {
         }
 
         let after = currentObservation
+        let hadVerifiedProgress = results.contains {
+            $0.state == .succeeded && $0.verified && ![.wait, .reobserve].contains($0.action.tool)
+        }
+        if hadVerifiedProgress, results.contains(where: { $0.state == .failed || $0.state == .blocked }) {
+            results.append(contentsOf: pendingActions.map { pending in
+                ComputerUseActionResult(
+                    action: pending,
+                    state: .skipped,
+                    verified: false,
+                    message: "Skipped because an earlier action could not be verified; prior progress was preserved.",
+                    failureKind: .partiallyComplete
+                )
+            })
+            pendingActions.removeAll()
+        }
         let executableResults = results.filter { $0.action.tool != .reobserve || $0.message.hasPrefix("Recovery") == false }
         let ok = !executableResults.isEmpty && executableResults.allSatisfy { $0.state == .succeeded && $0.verified }
+        let failureMessage = results.last(where: { $0.state == .failed || $0.state == .blocked })?.message
+            ?? results.last?.message
+            ?? "The plan did not complete."
         return ComputerUseExecutionResponse(
             ok: ok,
             plan: plan,
             beforeObservation: before,
             afterObservation: after,
             results: results,
-            message: ok ? plan.spoken : (results.last?.message ?? "The plan did not complete.")
+            message: ok
+                ? plan.spoken
+                : hadVerifiedProgress
+                    ? "Partially complete. \(failureMessage)"
+                    : failureMessage
         )
+    }
+
+    private func verificationDelay(for action: ComputerUseAction) -> TimeInterval {
+        switch action.tool {
+        case .openApp, .switchApp, .quitApp, .wait, .reobserve, .moveMouse:
+            return 0
+        case .pressKey:
+            return normalizeAppName(action.key ?? "") == "return" ? 0.65 : 0.18
+        case .pressKeyCombo:
+            let key = normalizeAppName(action.key ?? "")
+            return key.contains("command n") || key.contains("command w") ? 0.35 : 0.18
+        case .activateElement, .click, .doubleClick, .rightClick, .drag, .scroll:
+            return 0.35
+        case .focusElement, .setElementValue, .typeText, .moveResizeWindow:
+            return 0.15
+        }
     }
 
     private func runLoop(for request: ComputerUsePlanRequest, maxTurns: Int = 4) -> ComputerUseLoopResponse {
@@ -960,6 +1247,24 @@ private final class PadKeyDaemon {
         var turns: [ComputerUseLoopTurn] = []
         var currentObservation = observe()
         var seenContextOnlySignatures = Set<String>()
+        let workflow = WorkflowDecomposer.decompose(
+            instruction: request.instruction,
+            accessMode: request.accessMode,
+            observation: currentObservation
+        )
+
+        if isScreenLocked() {
+            return ComputerUseLoopResponse(
+                ok: false,
+                instruction: request.instruction,
+                accessMode: request.accessMode,
+                startedAt: startedAt,
+                finishedAt: Date(),
+                finalState: .failed,
+                turns: turns,
+                message: Self.lockedScreenMessage
+            )
+        }
 
         for turnIndex in 1...maxTurns {
             var turnRequest = request
@@ -1097,7 +1402,12 @@ private final class PadKeyDaemon {
             )
             currentObservation = execution.afterObservation
 
-            if ComputerUseLoopAnalyzer.executionCompletesUserIntent(execution) {
+            let outcome = WorkflowOutcomeVerifier.evaluate(
+                workflow,
+                before: execution.beforeObservation,
+                after: execution.afterObservation
+            )
+            if ComputerUseLoopAnalyzer.executionCompletesUserIntent(execution), outcome.satisfied {
                 turns.append(ComputerUseLoopTurn(
                     index: turnIndex,
                     observation: execution.beforeObservation,
@@ -1116,6 +1426,18 @@ private final class PadKeyDaemon {
                     turns: turns,
                     message: execution.message
                 )
+            }
+
+            if execution.ok && !planIsContextOnly && !outcome.satisfied {
+                turns.append(ComputerUseLoopTurn(
+                    index: turnIndex,
+                    observation: execution.beforeObservation,
+                    plan: plan,
+                    execution: execution,
+                    state: .needsReplan,
+                    message: outcome.message
+                ))
+                continue
             }
 
             if execution.ok && planIsContextOnly {
@@ -1188,7 +1510,13 @@ private final class PadKeyDaemon {
             observation: observation,
             failure: failure
         ) {
-            if modelPlan.requiresApproval && !approvalGranted {
+            guard (try? ProductionSafetyPolicy.validate(modelPlan)) != nil else {
+                return nil
+            }
+            if (modelPlan.requiresApproval || ProductionSafetyPolicy.requiresHardConfirmation(
+                instruction: originalInstruction,
+                actions: modelPlan.actions
+            )), !approvalGranted {
                 return nil
             }
             return modelPlan.actions
@@ -1233,6 +1561,16 @@ private final class PadKeyDaemon {
     }
 
     private func perform(action: ComputerUseAction, observation: ObservationSnapshot) -> ComputerUseActionResult {
+        if isScreenLocked(), action.tool != .wait, action.tool != .reobserve {
+            return ComputerUseActionResult(
+                action: action,
+                state: .blocked,
+                verified: false,
+                message: Self.lockedScreenMessage,
+                failureKind: .permissionMissing
+            )
+        }
+
         switch action.tool {
         case .openApp, .switchApp:
             return openOrSwitchApplication(action: action)
@@ -1585,7 +1923,7 @@ private final class PadKeyDaemon {
     }
 
     private func waitForFrontmostApplication(_ app: ResolvedApplication) -> Bool {
-        for _ in 0..<30 {
+        for _ in 0..<60 {
             activateApplication(app)
             if let bundleIdentifier = app.bundleIdentifier,
                NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).contains(where: \.isActive) {
@@ -1880,7 +2218,7 @@ private final class PadKeyDaemon {
         }
         let appElement = AXUIElementCreateApplication(pid)
         guard let element = findElement(in: appElement, matching: target, depth: 0, remaining: 1_500) else {
-            if let fallback = performOCRTargetFallback(action: action, target: target) {
+            if let fallback = performOCRTargetFallback(action: action, target: target, pid: pid) {
                 return fallback
             }
             return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Could not find a visible control matching '\(target)' with Accessibility or OCR.")
@@ -1897,29 +2235,61 @@ private final class PadKeyDaemon {
             )
         case .focusElement:
             let focused = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+            Thread.sleep(forTimeInterval: 0.12)
+            if focused, focusedElementMatches(pid: pid, target: target) {
+                return ComputerUseActionResult(
+                    action: action,
+                    state: .succeeded,
+                    verified: true,
+                    message: "Focused \(target)."
+                )
+            }
+            if isSearchFieldTarget(target) {
+                let fallback = postShortcut(
+                    action: ComputerUseAction(tool: .pressKeyCombo, key: "command+f"),
+                    shortcut: "command+f"
+                )
+                Thread.sleep(forTimeInterval: 0.18)
+                let verified = fallback.verified && focusedElementMatches(pid: pid, target: target)
+                return ComputerUseActionResult(
+                    action: action,
+                    state: verified ? .succeeded : .failed,
+                    verified: verified,
+                    message: verified
+                        ? "Focused \(target) using Command-F fallback."
+                        : "Tried to focus \(target), but verification failed. AX focused=\(focused), shortcut=\(fallback.verified)."
+                )
+            }
             return ComputerUseActionResult(
                 action: action,
-                state: focused ? .succeeded : .failed,
-                verified: focused,
-                message: focused ? "Focused \(target)." : "Found \(target), but could not focus it."
+                state: .failed,
+                verified: false,
+                message: focused
+                    ? "Found \(target), but focus verification failed."
+                    : "Found \(target), but could not focus it."
             )
         case .setElementValue:
             guard let value = action.value else {
                 return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing value.")
             }
             let set = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFTypeRef) == .success
+            Thread.sleep(forTimeInterval: 0.08)
+            let readBack = stringAttribute(kAXValueAttribute as String, from: element)
+            let verified = set && readBack == value
             return ComputerUseActionResult(
                 action: action,
-                state: set ? .succeeded : .failed,
-                verified: set,
-                message: set ? "Set \(target)." : "Found \(target), but could not set its value."
+                state: verified ? .succeeded : .failed,
+                verified: verified,
+                message: verified
+                    ? "Set \(target) and read the value back."
+                    : "Found \(target), but value read-back verification failed."
             )
         default:
             return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Unsupported accessibility action.")
         }
     }
 
-    private func performOCRTargetFallback(action: ComputerUseAction, target: String) -> ComputerUseActionResult? {
+    private func performOCRTargetFallback(action: ComputerUseAction, target: String, pid: pid_t?) -> ComputerUseActionResult? {
         guard [.click, .activateElement, .focusElement, .setElementValue].contains(action.tool) else {
             return nil
         }
@@ -1948,6 +2318,18 @@ private final class PadKeyDaemon {
                     message: typed.verified
                         ? "Used OCR fallback to click '\(match.observation.text)' and type the requested value."
                         : "Used OCR fallback to click '\(match.observation.text)', but typing failed: \(typed.message)"
+                )
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+            if action.tool == .focusElement, let pid {
+                let verified = focusedElementMatches(pid: pid, target: target)
+                return ComputerUseActionResult(
+                    action: action,
+                    state: verified ? .succeeded : .failed,
+                    verified: verified,
+                    message: verified
+                        ? "Used OCR fallback to focus '\(match.observation.text)' for '\(target)' at \(pointDescription(point))."
+                        : "OCR clicked '\(match.observation.text)' for '\(target)', but focus verification failed."
                 )
             }
             return ComputerUseActionResult(
@@ -2018,6 +2400,57 @@ private final class PadKeyDaemon {
         return false
     }
 
+    private func focusedElementMatches(pid: pid_t, target: String) -> Bool {
+        let appElement = AXUIElementCreateApplication(pid)
+        var focused: AnyObject?
+        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let focused else {
+            return false
+        }
+        let focusedElement = focused as! AXUIElement
+        if elementMatches(focusedElement, target: target) {
+            return true
+        }
+        guard isSearchFieldTarget(target) else {
+            return false
+        }
+        return isFocusedSearchTextElement(focusedElement)
+    }
+
+    private func isSearchFieldTarget(_ target: String) -> Bool {
+        let normalized = normalizeAppName(target)
+        return normalized.contains("search field")
+            || normalized.contains("search bar")
+            || normalized.contains("search box")
+            || normalized == "search"
+    }
+
+    private func stringAttribute(_ attribute: String, from element: AXUIElement) -> String? {
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+              let text = value as? String,
+              let trimmed = text.nilIfBlank
+        else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private func isFocusedSearchTextElement(_ element: AXUIElement) -> Bool {
+        let role = stringAttribute(kAXRoleAttribute as String, from: element).map(normalizeAppName) ?? ""
+        let roleDescription = stringAttribute(kAXRoleDescriptionAttribute as String, from: element).map(normalizeAppName) ?? ""
+        let title = stringAttribute(kAXTitleAttribute as String, from: element).map(normalizeAppName) ?? ""
+        let description = stringAttribute(kAXDescriptionAttribute as String, from: element).map(normalizeAppName) ?? ""
+        let identifier = stringAttribute("AXIdentifier", from: element).map(normalizeAppName) ?? ""
+        let combined = [role, roleDescription, title, description, identifier].joined(separator: " ")
+        let isTextInput = role.contains("axtextfield")
+            || role.contains("axtextarea")
+            || roleDescription.contains("text field")
+            || roleDescription.contains("search")
+        guard isTextInput else { return false }
+        return combined.contains("search") || role.contains("axtextfield") || roleDescription.contains("text field")
+    }
+
     private func clickCenter(of element: AXUIElement) -> Bool {
         guard let position = copyCGPoint(element, attribute: kAXPositionAttribute),
               let size = copyCGSize(element, attribute: kAXSizeAttribute)
@@ -2042,7 +2475,17 @@ private final class PadKeyDaemon {
                 return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing or out-of-bounds pointer coordinates.")
             }
             let posted = postMouseMove(to: point)
-            return pointerResult(action: action, posted: posted, message: "Moved pointer to \(pointDescription(point)).")
+            Thread.sleep(forTimeInterval: 0.04)
+            let actual = CGEvent(source: nil)?.location
+            let verified = posted && actual.map { hypot($0.x - point.x, $0.y - point.y) <= 4 } == true
+            return ComputerUseActionResult(
+                action: action,
+                state: verified ? .succeeded : .failed,
+                verified: verified,
+                message: verified
+                    ? "Moved pointer to \(pointDescription(point)) and verified its position."
+                    : "Posted a pointer move, but could not verify the requested position."
+            )
         case .click:
             guard let point = resolvedPointerPoint(x: action.x, y: action.y) else {
                 return ComputerUseActionResult(action: action, state: .failed, verified: false, message: "Missing or out-of-bounds click coordinates.")

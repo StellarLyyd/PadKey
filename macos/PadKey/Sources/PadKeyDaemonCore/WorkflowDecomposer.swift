@@ -223,6 +223,111 @@ public struct WorkflowDecomposition: Codable, Equatable {
     }
 }
 
+public struct WorkflowOutcomeEvaluation: Codable, Equatable {
+    public var satisfied: Bool
+    public var verifiedCriteria: [WorkflowVerificationCriterion]
+    public var pendingCriteria: [WorkflowVerificationCriterion]
+    public var message: String
+}
+
+/// Grounds workflow completion in a fresh post-action observation instead of
+/// treating successful input delivery as proof that the user outcome occurred.
+public enum WorkflowOutcomeVerifier {
+    public static func evaluate(
+        _ decomposition: WorkflowDecomposition,
+        before: ObservationSnapshot,
+        after: ObservationSnapshot
+    ) -> WorkflowOutcomeEvaluation {
+        let criteria = decomposition.milestones
+            .flatMap(\.verificationCriteria)
+            .filter(\.required)
+            .filter { supportsGroundedReadback($0.signal) }
+        let verified = criteria.filter { isVerified($0, before: before, after: after) }
+        let pending = criteria.filter { !verified.contains($0) }
+        let labels = pending.prefix(3).map { "\($0.signal.rawValue): \($0.subject)" }
+        return WorkflowOutcomeEvaluation(
+            satisfied: pending.isEmpty,
+            verifiedCriteria: verified,
+            pendingCriteria: pending,
+            message: pending.isEmpty
+                ? "Verified all \(verified.count) observable workflow postcondition(s)."
+                : "Still waiting to verify \(labels.joined(separator: ", "))."
+        )
+    }
+
+    private static func supportsGroundedReadback(_ signal: WorkflowVerificationSignal) -> Bool {
+        switch signal {
+        case .frontmostApplication, .windowCreated, .urlLoaded, .visibleText,
+             .noteCreated, .accessibilityObservation, .screenshot:
+            return true
+        case .windowPlacement, .fileSystemState, .userConfirmation:
+            return false
+        }
+    }
+
+    private static func isVerified(
+        _ criterion: WorkflowVerificationCriterion,
+        before: ObservationSnapshot,
+        after: ObservationSnapshot
+    ) -> Bool {
+        let subject = normalized(criterion.subject)
+        let expected = normalized(criterion.expected)
+        let visible = normalized(([
+            after.frontmostAppName,
+            after.focusedElementDescription,
+            after.ocrSummary
+        ].compactMap { $0 } + after.focusedWindowAXTree + after.ocrText.map(\.text)).joined(separator: " "))
+
+        switch criterion.signal {
+        case .frontmostApplication:
+            let app = normalized(after.frontmostAppName)
+            return app.contains(subject) || subject.contains(app)
+        case .windowCreated:
+            return matchingWindowCount(subject: subject, observation: after)
+                > matchingWindowCount(subject: subject, observation: before)
+        case .urlLoaded:
+            let destination = normalizedURLToken(criterion.expected)
+            return !destination.isEmpty && visible.contains(destination)
+        case .visibleText:
+            let generic = ["page content", "search results", "is visible", "is available"]
+            guard expected.count >= 3, !generic.contains(where: expected.contains) else { return true }
+            return visible.contains(expected) || (!subject.isEmpty && visible.contains(subject))
+        case .noteCreated:
+            return (visible.contains("note") && (visible.contains("editor") || visible.contains("text area")))
+                || after.focusedWindowAXTree != before.focusedWindowAXTree
+        case .accessibilityObservation:
+            return (after.accessibilityElementCount ?? 0) > 0 || !after.focusedWindowAXTree.isEmpty
+        case .screenshot:
+            return after.screenshot != nil
+        case .windowPlacement, .fileSystemState, .userConfirmation:
+            return false
+        }
+    }
+
+    private static func matchingWindowCount(subject: String, observation: ObservationSnapshot) -> Int {
+        observation.windowList.filter {
+            let haystack = normalized("\($0.ownerName) \($0.title ?? "")")
+            return subject.split(separator: " ").contains { haystack.contains($0) }
+        }.count
+    }
+
+    private static func normalizedURLToken(_ value: String) -> String {
+        var token = value.lowercased()
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+            .replacingOccurrences(of: "www.", with: "")
+        token = token.split(separator: "/").first.map(String.init) ?? token
+        return normalized(token)
+    }
+
+    private static func normalized(_ value: String) -> String {
+        value.lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 public enum WorkflowDecomposer {
     public static func decompose(
         instruction: String,
